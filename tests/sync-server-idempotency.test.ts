@@ -226,4 +226,34 @@ describe("SQL piloto gym_workout_sets + idempotencia en servidor (PGlite)", () =
     assert.equal((await store.get(USER_A, "set-1"))?.reps, 12);
     assert.equal((await store.get(USER_B, "set-1"))?.reps, 20);
   });
+
+  test("guardia en DB: bloquea bypass de versión, rollback de versión y mutación de client_id por UPDATE directo", async () => {
+    // Intento de INSERT con version != 1 rechazado
+    await assert.rejects(
+      asUser(USER_A, () =>
+        db.query(
+          `INSERT INTO public.gym_workout_sets (user_id, client_id, exercise_name, version) VALUES ($1, 'bad-v', 'Curl', 5)`,
+          [USER_A]
+        )
+      )
+    );
+    // Intento de UPDATE sin incrementar versión rechazado (no se puede eludir CAS)
+    await assert.rejects(
+      asUser(USER_A, () =>
+        db.query(
+          `UPDATE public.gym_workout_sets SET reps = 999 WHERE user_id = $1 AND client_id = 'set-1'`,
+          [USER_A]
+        )
+      )
+    );
+    // Intento de mutar client_id rechazado
+    await assert.rejects(
+      asUser(USER_A, () =>
+        db.query(
+          `UPDATE public.gym_workout_sets SET client_id = 'hijacked', version = version + 1 WHERE user_id = $1 AND client_id = 'set-1'`,
+          [USER_A]
+        )
+      )
+    );
+  });
 });
