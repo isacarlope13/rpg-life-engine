@@ -34,6 +34,7 @@ import {
   cropMatrixToContent,
   flipMatrixHorizontal,
   flipMatrixVertical,
+  DEFAULT_NEW_PATTERN_TRAVERSAL,
   generateFiletRowInstructions,
   invertMatrix,
   matricesEqual,
@@ -646,7 +647,7 @@ export function FiletCrochetStudio({
 
   const rowInstructions = useMemo(() => {
     if (!showRowInstructions || !matrixStats.valid) return [];
-    return generateFiletRowInstructions(history.present, "rtl");
+    return generateFiletRowInstructions(history.present, "ltr", DEFAULT_NEW_PATTERN_TRAVERSAL);
   }, [showRowInstructions, matrixStats.valid, history.present]);
 
   const cellPx = Math.max(14, Math.round((28 * zoomPct) / 100));

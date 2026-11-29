@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
-import { Download, FileUp, PenTool, ShieldCheck, Watch } from "lucide-react";
+import { Cloud, Download, FileUp, HardDrive, PenTool, ShieldCheck, Trash2, Watch } from "lucide-react";
 import type { KnittingProject, Quest, ReadingBook } from "@/types/rpg";
 import { CozyButton, CozyModal, CozyNotification } from "@/components/cozy/ui";
 import { OakHavenInkPad } from "@/components/cozy/oakhaven-ink-pad";
-import { RecoveryExportReadOnlyPanel } from "@/components/cozy/recovery-export-readonly-panel";
+import { DataRecoveryCenterPanel } from "@/components/cozy/data-recovery-center-panel";
+import { DeviceHubSyncPanel } from "@/components/cozy/device-hub-sync-panel";
+import { DeviceHubTrashPanel } from "@/components/cozy/device-hub-trash-panel";
 import { DEVICE_CHANNEL_CAPABILITIES } from "@/lib/devices/wrist-shortcut-contract";
 import {
   buildOakHavenPortabilityBundle,
@@ -15,6 +17,7 @@ import {
 
 interface DeviceHubModalProps {
   isOpen: boolean;
+  ownerId?: string;
   onClose: () => void;
   walletGp: number;
   vaultRemainingGp: number;
@@ -30,6 +33,7 @@ interface DeviceHubModalProps {
 
 export function DeviceHubModal({
   isOpen,
+  ownerId,
   onClose,
   walletGp,
   vaultRemainingGp,
@@ -42,7 +46,7 @@ export function DeviceHubModal({
   quests,
   notesList,
 }: DeviceHubModalProps) {
-  const [tab, setTab] = useState<"ink" | "wrist" | "portability" | "recovery_export">("ink");
+  const [tab, setTab] = useState<"ink" | "wrist" | "portability" | "recovery" | "sync" | "trash">("ink");
   const [linkedProjectId, setLinkedProjectId] = useState<string>(knittingProjects[0]?.id || "");
   const [includeKnitting, setIncludeKnitting] = useState(true);
   const [includeBooks, setIncludeBooks] = useState(true);
@@ -129,7 +133,9 @@ export function DeviceHubModal({
               { id: "ink", label: "OakHaven Ink (S Pen)", icon: <PenTool className="h-3.5 w-3.5" /> },
               { id: "wrist", label: "Wrist & Atajos iOS", icon: <Watch className="h-3.5 w-3.5" /> },
               { id: "portability", label: "Portabilidad JSON", icon: <Download className="h-3.5 w-3.5" /> },
-              { id: "recovery_export", label: "Respaldo Local (Solo lectura)", icon: <ShieldCheck className="h-3.5 w-3.5" /> },
+              { id: "recovery", label: "Centro de Recuperación", icon: <HardDrive className="h-3.5 w-3.5" /> },
+              { id: "sync", label: "Sync Center", icon: <Cloud className="h-3.5 w-3.5" /> },
+              { id: "trash", label: "Papelera Global", icon: <Trash2 className="h-3.5 w-3.5" /> },
             ] as const
           ).map((item) => (
             <button
@@ -147,6 +153,16 @@ export function DeviceHubModal({
             </button>
           ))}
         </div>
+
+        {tab === "sync" && (
+          <DeviceHubSyncPanel
+            ownerId={ownerId}
+            onOpenRecoveryCenter={() => setTab("recovery")}
+            onOpenTrashCenter={() => setTab("trash")}
+          />
+        )}
+
+        {tab === "trash" && <DeviceHubTrashPanel ownerId={ownerId} />}
 
         {tab === "ink" && (
           <div className="space-y-3">
@@ -211,8 +227,6 @@ export function DeviceHubModal({
             </p>
           </div>
         )}
-
-        {tab === "recovery_export" && <RecoveryExportReadOnlyPanel />}
 
         {tab === "portability" && (
           <div className="space-y-3 text-xs">
@@ -279,6 +293,7 @@ export function DeviceHubModal({
             </div>
           </div>
         )}
+        {tab === "recovery" && <DataRecoveryCenterPanel key={ownerId} ownerId={ownerId} />}
       </div>
     </CozyModal>
   );

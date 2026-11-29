@@ -424,7 +424,7 @@ export function VillageScrapbookModal({
         {/* PIE DE PÁGINA */}
         <div className="mt-8 pt-4 border-t-2 border-[#3A2E2B]/20 text-center">
           <p className="text-xs italic text-[#7A6B62]">
-            "Cada día en Oakhaven escribe una línea nueva en la historia de tu propia calma."
+            &ldquo;Cada día en Oakhaven escribe una línea nueva en la historia de tu propia calma.&rdquo;
           </p>
         </div>
       </div>
@@ -468,7 +468,7 @@ export function VillageScrapbookModal({
 
               {/* Mensaje Epistolar de Oakhaven */}
               <div className="rounded-2xl border-2 border-[#3A2E2B] bg-[#F7F4EB] p-3.5 text-xs italic text-[#3A2E2B] font-medium leading-relaxed shadow-sm">
-                "{selectedPostal.postcardLetter}"
+                &ldquo;{selectedPostal.postcardLetter}&rdquo;
               </div>
             </div>
 

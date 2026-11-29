@@ -5,6 +5,7 @@
 
 # Next.js build output
 /.next/
+/.next-qa/
 /out/
 /build
 
@@ -21,3 +22,10 @@ yarn-error.log*
 *.pem
 *.tsbuildinfo
 next-env.d.ts
+
+# QA credentials
+.env.qa
+.env.qa.*
+*.qa
+!.env.qa.example
+qa/e2e-results/

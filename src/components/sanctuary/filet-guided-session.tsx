@@ -19,8 +19,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -126,7 +128,13 @@ export function FiletGuidedSession({
   sessionBridge,
 }: FiletGuidedSessionProps) {
   const filetProjects = useMemo(
-    () => projects.filter((p) => Boolean(p.linked_filet_pattern)),
+    () =>
+      projects.filter(
+        (p) =>
+          Boolean(p.linked_filet_pattern) &&
+          Array.isArray(p.linked_filet_pattern?.matrix) &&
+          p.linked_filet_pattern.matrix.length > 0
+      ),
     [projects]
   );
 
@@ -482,22 +490,23 @@ export function FiletGuidedSession({
   const syncMeta = SYNC_BADGE[progress.syncState];
   const cellPx = Math.max(8, Math.round((16 * zoomPct) / 100));
 
-  // Calcular rango de columnas del segmento activo para resaltarlo en el gráfico
-  const activeSegColRange = (() => {
+  // Calcular celdas exactas del segmento activo desde la única fuente de verdad (COLUMN o ROW)
+  const activeSegCellSet = (() => {
     const seg = activeRowView.activeSegment;
     if (!seg || activeRowView.allSegmentsCompleted) return null;
-    const totalCols = progress.snapshot.grid_width;
+    const set = new Set<string>();
     let offset = 0;
     for (let i = 0; i < activeRowView.activeSegmentIndex; i++) {
       offset += activeRowView.segments[i]?.count || 0;
     }
-    if (activeRowView.direction === "ltr") {
-      return { startCol: offset, endCol: offset + seg.count - 1 };
+    for (let k = offset; k < offset + seg.count; k++) {
+      const coord = activeRowView.coordinates[k];
+      if (coord) set.add(`${coord.row}:${coord.col}`);
     }
-    const endCol = totalCols - 1 - offset;
-    const startCol = Math.max(0, endCol - seg.count + 1);
-    return { startCol, endCol };
+    return set;
   })();
+  const isColumnMode = activeRowView.traversalAxis === "COLUMN";
+  const confirmedRowSet = new Set(progress.confirmedRows);
 
   return (
     <div className="space-y-4">
@@ -788,20 +797,60 @@ export function FiletGuidedSession({
               className="max-h-[420px] overflow-auto rounded-2xl border-2 border-[#3A2E2B]/40 bg-[#F4EEDC] p-3 touch-pan-x touch-pan-y select-none"
             >
               <div className="inline-block">
+                {isColumnMode && (
+                  <div className="flex items-center mb-1">
+                    <span className="w-7 pr-1 text-right text-[8px] font-black text-[#795548] shrink-0">
+                      V
+                    </span>
+                    <div className="flex">
+                      {Array.from({ length: progress.snapshot.grid_width }, (_, cIdx) => {
+                        const startRight =
+                          activeRowView.startCorner === "BOTTOM_RIGHT" ||
+                          activeRowView.startCorner === "TOP_RIGHT";
+                        const colPassNum = startRight
+                          ? progress.snapshot.grid_width - cIdx
+                          : cIdx + 1;
+                        const isActiveCol = cIdx === activeRowView.matrixColIndex;
+                        const isOddPass = colPassNum % 2 === 1;
+                        const startBottom =
+                          activeRowView.startCorner === "BOTTOM_LEFT" ||
+                          activeRowView.startCorner === "BOTTOM_RIGHT";
+                        const arrow = (isOddPass ? startBottom : !startBottom) ? "↑" : "↓";
+                        return (
+                          <span
+                            key={cIdx}
+                            style={{ width: cellPx }}
+                            className={`text-center text-[8px] font-black leading-none ${
+                              isActiveCol
+                                ? "text-[#C88973]"
+                                : confirmedRowSet.has(colPassNum)
+                                  ? "text-[#314C3C]/60"
+                                  : "text-[#5C381E]"
+                            }`}
+                          >
+                            {colPassNum}
+                            {arrow}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {progress.snapshot.matrix.map((row, mRowIdx) => {
-                  const guidedRowNum =
-                    progress.snapshot.orientation === "top_to_bottom"
+                  const guidedRowNum = isColumnMode
+                    ? progress.snapshot.grid_height - mRowIdx
+                    : progress.snapshot.orientation === "top_to_bottom"
                       ? mRowIdx + 1
                       : progress.totalRows - mRowIdx;
-                  const isActiveRow = mRowIdx === activeRowView.matrixRowIndex;
-                  const isConfirmed = progress.confirmedRows.includes(guidedRowNum);
+                  const isActiveRow = !isColumnMode && mRowIdx === activeRowView.matrixRowIndex;
+                  const isConfirmedRow = !isColumnMode && confirmedRowSet.has(guidedRowNum);
                   return (
                     <div
                       key={mRowIdx}
                       className={`flex items-center ${
                         isActiveRow
                           ? "ring-2 ring-[#C88973] bg-[#E7D69C]/50 rounded-sm"
-                          : isConfirmed
+                          : isConfirmedRow
                             ? "opacity-55"
                             : ""
                       }`}
@@ -811,17 +860,29 @@ export function FiletGuidedSession({
                       </span>
                       <div className="flex">
                         {row.map((cell, cIdx) => {
-                          const inActiveSegment =
-                            isActiveRow &&
-                            activeSegColRange !== null &&
-                            cIdx >= activeSegColRange.startCol &&
-                            cIdx <= activeSegColRange.endCol;
+                          const startRight =
+                            activeRowView.startCorner === "BOTTOM_RIGHT" ||
+                            activeRowView.startCorner === "TOP_RIGHT";
+                          const colPassNum = startRight
+                            ? progress.snapshot.grid_width - cIdx
+                            : cIdx + 1;
+                          const isActiveCol = isColumnMode && cIdx === activeRowView.matrixColIndex;
+                          const isConfirmedCol = isColumnMode && confirmedRowSet.has(colPassNum);
+                          const inActiveSegment = Boolean(
+                            activeSegCellSet?.has(`${mRowIdx}:${cIdx}`)
+                          );
                           return (
                             <div
                               key={cIdx}
                               style={{ width: cellPx, height: cellPx }}
                               className={`border border-[#3A2E2B]/25 ${
                                 cell === 1 ? "bg-[#3A2E2B]" : "bg-[#FFFDF8]"
+                              } ${
+                                isActiveCol
+                                  ? "ring-1 ring-[#C88973] bg-opacity-95"
+                                  : isConfirmedCol
+                                    ? "opacity-55"
+                                    : ""
                               } ${
                                 inActiveSegment
                                   ? "ring-2 ring-inset ring-[#C88973] brightness-110"
@@ -857,7 +918,15 @@ export function FiletGuidedSession({
                 </span>
               </div>
               <span className="inline-flex items-center gap-1 rounded-xl border-2 border-[#3A2E2B] bg-[#FFFDF8] px-2.5 py-1 text-xs font-black text-[#3A2E2B]">
-                {activeRowView.direction === "rtl" ? (
+                {activeRowView.readingDirection === "btt" ? (
+                  <>
+                    <ArrowUp className="h-3.5 w-3.5 text-[#314C3C]" /> Abajo → Arriba
+                  </>
+                ) : activeRowView.readingDirection === "ttb" ? (
+                  <>
+                    <ArrowDown className="h-3.5 w-3.5 text-[#C88973]" /> Arriba → Abajo
+                  </>
+                ) : activeRowView.readingDirection === "rtl" ? (
                   <>
                     <ArrowLeft className="h-3.5 w-3.5 text-[#C88973]" /> Der → Izq
                   </>

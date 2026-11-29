@@ -1,0 +1,43 @@
+name: OakHaven — Quality & Regression CI (No Deploy)
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Node 22 — tsc, ESLint (changed files), tests & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+      - name: TypeScript strict check
+        run: npx tsc --noEmit
+      - name: ESLint on modified TS/TSX files (zero new regressions)
+        run: |
+          CHANGED=$(git diff --name-only --diff-filter=ACMR origin/main...HEAD -- 'src/**/*.ts' 'src/**/*.tsx' || true)
+          if [ -n "$CHANGED" ]; then
+            npx eslint $CHANGED
+          else
+            echo "No modified src TS/TSX files."
+          fi
+      - name: Run full test suite (unit + PGlite SQL)
+        env:
+          NODE_OPTIONS: '--experimental-strip-types'
+        run: npm test
+      - name: Production build check
+        run: npm run build

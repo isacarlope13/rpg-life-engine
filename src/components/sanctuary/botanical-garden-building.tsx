@@ -330,7 +330,7 @@ export function BotanicalGardenBuilding({
                   <h4 className="mt-3 text-sm font-black text-[#1F2C23]">{plant.name}</h4>
                   <p className="text-[10px] italic text-[#6B7C70]">{plant.species}</p>
                   <p className="mt-2 text-xs font-medium text-[#4A5D50]">
-                    "{plant.habitLabel}"
+                    &ldquo;{plant.habitLabel}&rdquo;
                   </p>
                 </div>
 
@@ -360,7 +360,7 @@ export function BotanicalGardenBuilding({
             <div className="text-xs">
               <span className="font-black text-[#1F2C23]">Barnaby el Tejón Botánico:</span>
               <p className="italic text-[#3E5544]">
-                "Las raíces más fuertes se forjan con pequeñas gotas diarias, no con tempestades repentinas. Riega con calma."
+                &ldquo;Las raíces más fuertes se forjan con pequeñas gotas diarias, no con tempestades repentinas. Riega con calma.&rdquo;
               </p>
             </div>
           </div>

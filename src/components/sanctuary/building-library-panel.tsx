@@ -301,7 +301,7 @@ export function BuildingLibraryPanel({ buildingId }: BuildingLibraryPanelProps) 
   const handleExportLocalBackup = () => {
     if (!sessionOwner) return;
     let json = "";
-    let filename = `oakhaven-${buildingId}-backup.json`;
+    const filename = `oakhaven-${buildingId}-backup.json`;
     if (buildingId === "cine") {
       const plan = buildCinemaMigrationPlan({
         authenticatedUserId: sessionOwner,

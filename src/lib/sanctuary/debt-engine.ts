@@ -192,7 +192,7 @@ export function simulateDebtPaymentImpact(
   const isAllowedByLiquidity = payment <= maxMargin;
   const encroachesEssentialReserve = payment > maxMargin;
 
-  let liquidCashRemaining = liquidCash - payment;
+  const liquidCashRemaining = liquidCash - payment;
   let essentialReserveRemaining = reserve;
 
   if (encroachesEssentialReserve) {

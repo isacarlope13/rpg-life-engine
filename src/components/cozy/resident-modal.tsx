@@ -145,7 +145,7 @@ export function ResidentModal({
         {/* Cita & Consejo Dinámico */}
         <div className="rounded-2xl border-2 border-[#3A2E2B] bg-[#F7F4EB] p-4 space-y-2.5 shadow-inner">
           <p className="text-xs italic font-medium text-[#5C4033] leading-relaxed">
-            "{resident.greetingQuote}"
+            &ldquo;{resident.greetingQuote}&rdquo;
           </p>
           <div className="pt-2 border-t border-[#3A2E2B]/10 flex items-start gap-2">
             <span className="text-sm">💬</span>

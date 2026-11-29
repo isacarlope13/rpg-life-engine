@@ -42,6 +42,8 @@ import {
   createFiletTechnicalConvention,
   createVersionedPattern,
   movePlacedGlyph,
+  auditFiletTechnicalPlan,
+  estimateFiletMaterialsAndDimensions,
   pushComposerHistory,
   redoComposerHistory,
   renderComposedCanvas,
@@ -60,7 +62,11 @@ import {
   type FiletMissingCharacter,
   type FiletPlacedGlyph,
   type FiletRowDirection,
+  type FiletStartCorner,
   type FiletStudioWorkspace,
+  resolveTraversalConfig,
+  type FiletTraversalAxis,
+  type FiletTraversalConfig,
   type FiletVerticalAlignment,
 } from "@/lib/sanctuary/filet-crochet-engine";
 
@@ -155,9 +161,17 @@ export function FiletComposerPanel({
     () => workspace.patterns[0]?.id || ""
   );
 
-  // Motor técnico (Bloque 3)
+  // Motor técnico (Bloque 3 — Orientación definitiva Fase 6: COLUMN + BOTTOM_LEFT)
   const [meshSize, setMeshSize] = useState<FiletMeshSize>(3);
-  const [firstRowDirection, setFirstRowDirection] = useState<FiletRowDirection>("rtl");
+  const initialPattern = workspace.patterns[0];
+  const initialVersion = initialPattern?.versions.find((version) => version.version === initialPattern.currentVersion);
+  const [traversalAxis, setTraversalAxis] = useState<FiletTraversalAxis>(
+    () => initialVersion ? resolveTraversalConfig(initialVersion.traversal).traversalAxis : "COLUMN"
+  );
+  const [startCorner, setStartCorner] = useState<FiletStartCorner>(
+    () => initialVersion ? resolveTraversalConfig(initialVersion.traversal).startCorner : "BOTTOM_LEFT"
+  );
+  const [firstRowDirection, setFirstRowDirection] = useState<FiletRowDirection>("ltr");
   const [showTechnicalPanel, setShowTechnicalPanel] = useState<boolean>(true);
   const [notice, setNotice] = useState<{ type: "success" | "warning" | "error"; message: string } | null>(
     null
@@ -224,15 +238,39 @@ export function FiletComposerPanel({
     [snapshot.canvas, snapshot.placements, glyphById, snapshot.cellOverrides]
   );
 
+  const traversalConfig = useMemo<FiletTraversalConfig>(
+    () => ({
+      traversalAxis,
+      traversalDirection: "SERPENTINE",
+      startCorner,
+      patternVersion: traversalAxis === "COLUMN" ? 2 : 1,
+    }),
+    [traversalAxis, startCorner]
+  );
+
   const technicalPlan = useMemo(() => {
     if (!showTechnicalPanel) return null;
     try {
-      const convention = createFiletTechnicalConvention(meshSize, firstRowDirection);
+      const convention = createFiletTechnicalConvention(
+        meshSize,
+        firstRowDirection,
+        traversalConfig
+      );
       return compileFiletTechnicalPattern(rendered.matrix, convention);
     } catch {
       return null;
     }
-  }, [showTechnicalPanel, rendered.matrix, meshSize, firstRowDirection]);
+  }, [showTechnicalPanel, rendered.matrix, meshSize, firstRowDirection, traversalConfig]);
+
+  const materialEstimate = useMemo(
+    () => (technicalPlan ? estimateFiletMaterialsAndDimensions(technicalPlan) : null),
+    [technicalPlan]
+  );
+
+  const mathAudit = useMemo(
+    () => (technicalPlan ? auditFiletTechnicalPlan(rendered.matrix, technicalPlan) : null),
+    [technicalPlan, rendered.matrix]
+  );
 
   const selectedPlacement = useMemo(
     () => snapshot.placements.find((p) => p.instanceId === selectedInstanceId) || null,
@@ -524,7 +562,8 @@ export function FiletComposerPanel({
           existing,
           rendered.matrix,
           versionNote.trim() || `Versión ${existing.currentVersion + 1}`,
-          nowIso
+          nowIso,
+          traversalConfig
         ),
         composerSnapshot: cloneComposerSnapshot(snapshot),
       };
@@ -546,6 +585,7 @@ export function FiletComposerPanel({
             alignment: alignment === "distribute" ? "center" : alignment,
           },
           nowIso,
+          traversal: traversalConfig,
         }),
         composerSnapshot: cloneComposerSnapshot(snapshot),
       };
@@ -1386,7 +1426,16 @@ export function FiletComposerPanel({
               <select
                 aria-label="Seleccionar patrón versionado"
                 value={selectedPatternId}
-                onChange={(e) => setSelectedPatternId(e.target.value)}
+                onChange={(e) => {
+                  const pattern = workspace.patterns.find((entry) => entry.id === e.target.value);
+                  const version = pattern?.versions.find((entry) => entry.version === pattern.currentVersion);
+                  setSelectedPatternId(e.target.value);
+                  if (version) {
+                    const traversal = resolveTraversalConfig(version.traversal);
+                    setTraversalAxis(traversal.traversalAxis);
+                    setStartCorner(traversal.startCorner);
+                  }
+                }}
                 className="rounded-lg border border-[#3A2E2B] bg-[#F4EEDC] px-2 py-1 text-[11px] font-bold text-[#3A2E2B]"
               >
                 <option value="">+ Crear nuevo patrón versionado</option>
@@ -1418,12 +1467,18 @@ export function FiletComposerPanel({
                         type="button"
                         data-testid={`create-project-from-v${ver.version}`}
                         onClick={() => {
+                          const savedTraversal = resolveTraversalConfig(ver.traversal);
                           const snapshot = buildLinkedFiletPatternSnapshot({
                             patternId: selectedPattern.id,
                             patternName: selectedPattern.title,
                             version: ver,
-                            convention: createFiletTechnicalConvention(meshSize, firstRowDirection),
+                            convention: createFiletTechnicalConvention(
+                              meshSize,
+                              firstRowDirection,
+                              savedTraversal
+                            ),
                             orientation: "bottom_to_top",
+                            traversal: savedTraversal,
                           });
                           void onCreateProjectFromPattern({
                             name: `${selectedPattern.title} (v${ver.version})`,
@@ -1468,13 +1523,35 @@ export function FiletComposerPanel({
             </select>
 
             <select
-              aria-label="Dirección de la vuelta 1"
-              value={firstRowDirection}
-              onChange={(e) => setFirstRowDirection(e.target.value as FiletRowDirection)}
+              aria-label="Eje de recorrido del patrón"
+              value={traversalAxis}
+              onChange={(e) => {
+                const nextAxis = e.target.value as FiletTraversalAxis;
+                setTraversalAxis(nextAxis);
+                if (nextAxis === "COLUMN") setStartCorner("BOTTOM_LEFT");
+              }}
               className="rounded-xl border-2 border-[#3A2E2B] bg-[#F4EEDC] px-2.5 py-1 text-xs font-bold text-[#3A2E2B]"
             >
-              <option value="rtl">Vuelta 1: Der→Izq (invertida)</option>
-              <option value="ltr">Vuelta 1: Izq→Der (normal)</option>
+              <option value="COLUMN">Eje: Columnas (Vueltas = Ancho W)</option>
+              <option value="ROW">Eje: Filas clásico (Vueltas = Alto H)</option>
+            </select>
+
+            <select
+              aria-label="Esquina inicial de tejido"
+              value={startCorner}
+              onChange={(e) => {
+                const corner = e.target.value as FiletStartCorner;
+                setStartCorner(corner);
+                setFirstRowDirection(
+                  corner === "BOTTOM_RIGHT" || corner === "TOP_RIGHT" ? "rtl" : "ltr"
+                );
+              }}
+              className="rounded-xl border-2 border-[#3A2E2B] bg-[#F4EEDC] px-2.5 py-1 text-xs font-bold text-[#3A2E2B]"
+            >
+              <option value="BOTTOM_LEFT">Inicio: Inf-Izq (V1 Abajo→Arriba ↑)</option>
+              <option value="TOP_LEFT">Inicio: Sup-Izq (V1 Arriba→Abajo ↓)</option>
+              <option value="BOTTOM_RIGHT">Inicio: Inf-Der</option>
+              <option value="TOP_RIGHT">Inicio: Sup-Der</option>
             </select>
 
             <button
@@ -1497,8 +1574,17 @@ export function FiletComposerPanel({
                 subida lleno = <strong>{technicalPlan.convention.turningChainsFilled} cad</strong>, subida vacío ={" "}
                 <strong>{technicalPlan.convention.turningChainsEmpty} cad</strong> · Total gráfico:{" "}
                 <strong>{technicalPlan.totalSquares}</strong> cuadros ({technicalPlan.totalFilledSquares} llenos,{" "}
-                {technicalPlan.totalEmptySquares} vacíos).
+                {technicalPlan.totalEmptySquares} vacíos) · <strong>{technicalPlan.totalPasses}</strong> vueltas ×{" "}
+                <strong>{technicalPlan.cellsPerPass}</strong> cuadros/vuelta.
               </p>
+              {materialEstimate && mathAudit && (
+                <p className="text-[11px] text-[#314C3C] font-semibold">
+                  Auditoría matemática: {mathAudit.valid ? "✔ Exacta (biyección 100%)" : "⚠ Revisar"} ·{" "}
+                  Est. físico (10c/10cm): {materialEstimate.physicalWidthCm} × {materialEstimate.physicalHeightCm} cm ·{" "}
+                  Hilo est.: ~{materialEstimate.estimatedYarnMeters} m ({materialEstimate.estimatedYarnGrams} g) ·{" "}
+                  Tiempo est.: ~{materialEstimate.estimatedMinutes} min.
+                </p>
+              )}
             </div>
 
             <div className="max-h-60 overflow-y-auto rounded-2xl border border-[#3A2E2B]/25 bg-[#F4EEDC]/50 p-3 space-y-1.5">

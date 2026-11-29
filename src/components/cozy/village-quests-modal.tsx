@@ -55,7 +55,7 @@ export function VillageQuestsModal({
       const pref = activeConfig.skills[res.domain];
       return !pref || pref.status === "active";
     });
-  }, [worldConfig, isOpen]);
+  }, [worldConfig]);
 
   if (!isOpen) return null;
 

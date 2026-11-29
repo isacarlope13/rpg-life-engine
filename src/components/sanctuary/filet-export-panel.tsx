@@ -22,10 +22,12 @@ import {
 import { CozyButton, CozyNotification } from "@/components/cozy/ui";
 import type {
   FiletMeshSize,
-  FiletRowDirection,
+  FiletStartCorner,
   FiletStudioWorkspace,
+  FiletTraversalAxis,
+  FiletTraversalConfig,
 } from "@/lib/sanctuary/filet-crochet-engine";
-import type { FiletGuidedOrientation } from "@/lib/sanctuary/filet-guided-engine";
+import { resolveTraversalConfig } from "@/lib/sanctuary/filet-crochet-engine";
 import {
   buildPrintableInstructionsDocument,
   buildUniversalExportModel,
@@ -92,10 +94,19 @@ export function FiletExportPanel({
     );
   }, [selectedPattern, selectedVersionNum]);
 
-  // Configuración común (Bloque 1)
+  // Configuración común (Bloque 1 — Orientación definitiva Fase 6: COLUMN + BOTTOM_LEFT)
   const [meshSize, setMeshSize] = useState<FiletMeshSize>(3);
-  const [orientation, setOrientation] = useState<FiletGuidedOrientation>("bottom_to_top");
-  const [firstRowDir, setFirstRowDir] = useState<FiletRowDirection>("rtl");
+  const [traversalOverride, setTraversalOverride] = useState<{
+    patternId: string; version: number; config: FiletTraversalConfig;
+  } | null>(null);
+  const traversalConfig = useMemo(() => {
+    if (traversalOverride && traversalOverride.patternId === selectedPattern?.id &&
+        traversalOverride.version === selectedVersion?.version) return traversalOverride.config;
+    return resolveTraversalConfig(selectedVersion?.traversal);
+  }, [selectedPattern, selectedVersion, traversalOverride]);
+  const { traversalAxis, startCorner } = traversalConfig;
+  const orientation = startCorner.startsWith("TOP") ? "top_to_bottom" : "bottom_to_top";
+  const firstRowDir = startCorner.endsWith("RIGHT") ? "rtl" : "ltr";
   const [marginMm, setMarginMm] = useState<number>(12);
   const [showPerimeterNumbers, setShowPerimeterNumbers] = useState<boolean>(true);
   const [showGridLines, setShowGridLines] = useState<boolean>(true);
@@ -124,6 +135,15 @@ export function FiletExportPanel({
     message: string;
   } | null>(null);
 
+  function overrideTraversal(axis: FiletTraversalAxis, corner: FiletStartCorner) {
+    if (!selectedPattern || !selectedVersion) return;
+    setTraversalOverride({
+      patternId: selectedPattern.id,
+      version: selectedVersion.version,
+      config: { traversalAxis: axis, traversalDirection: "SERPENTINE", startCorner: corner, patternVersion: axis === "COLUMN" ? 2 : 1 },
+    });
+  }
+
   const exportModel = useMemo(() => {
     if (!selectedPattern || !selectedVersion) return null;
     try {
@@ -134,6 +154,7 @@ export function FiletExportPanel({
         meshSize,
         orientation,
         firstRowDirection: firstRowDir,
+        traversal: traversalConfig,
         marginMm,
         showPerimeterNumbers,
         showGridLines,
@@ -154,6 +175,7 @@ export function FiletExportPanel({
     meshSize,
     orientation,
     firstRowDir,
+    traversalConfig,
     marginMm,
     showPerimeterNumbers,
     showGridLines,
@@ -270,6 +292,7 @@ export function FiletExportPanel({
         meshSize,
         orientation,
         firstRowDirection: firstRowDir,
+        traversal: traversalConfig,
         includeProgress: false,
       });
       const json = serializeFiletProjectArchive(archive);
@@ -491,14 +514,34 @@ export function FiletExportPanel({
                 </label>
 
                 <label className="space-y-1">
-                  <span className="font-bold text-[#5C381E] block">Dirección vuelta 1</span>
+                  <span className="font-bold text-[#5C381E] block">Eje de lectura</span>
                   <select
-                    value={firstRowDir}
-                    onChange={(e) => setFirstRowDir(e.target.value as FiletRowDirection)}
+                    value={traversalAxis}
+                    onChange={(e) => {
+                      const nextAxis = e.target.value as FiletTraversalAxis;
+                      overrideTraversal(nextAxis, nextAxis === "COLUMN" ? "BOTTOM_LEFT" : startCorner);
+                    }}
                     className="w-full rounded-xl border border-[#3A2E2B] bg-[#F4EEDC] px-2 py-1 font-bold"
                   >
-                    <option value="rtl">Der → Izq (invertida)</option>
-                    <option value="ltr">Izq → Der (normal)</option>
+                    <option value="COLUMN">Columnas (Vueltas = W)</option>
+                    <option value="ROW">Filas clásico (Vueltas = H)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-bold text-[#5C381E] block">Esquina inicial</span>
+                  <select
+                    value={startCorner}
+                    onChange={(e) => {
+                      const corner = e.target.value as FiletStartCorner;
+                      overrideTraversal(traversalAxis, corner);
+                    }}
+                    className="w-full rounded-xl border border-[#3A2E2B] bg-[#F4EEDC] px-2 py-1 font-bold"
+                  >
+                    <option value="BOTTOM_LEFT">Inf-Izq (V1 Abajo→Arriba ↑)</option>
+                    <option value="TOP_LEFT">Sup-Izq (V1 Arriba→Abajo ↓)</option>
+                    <option value="BOTTOM_RIGHT">Inf-Der</option>
+                    <option value="TOP_RIGHT">Sup-Der</option>
                   </select>
                 </label>
 

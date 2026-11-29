@@ -215,6 +215,12 @@ export interface LinkedFiletPatternSnapshot {
   mesh_size: 3 | 4;
   orientation: "bottom_to_top" | "top_to_bottom";
   first_row_direction: "rtl" | "ltr";
+  /** Eje de recorrido (Fase 6). Ausente en proyectos legacy => se interpreta como "ROW". */
+  traversal_axis?: "ROW" | "COLUMN";
+  traversal_direction?: "SERPENTINE";
+  start_corner?: "BOTTOM_LEFT" | "TOP_LEFT" | "BOTTOM_RIGHT" | "TOP_RIGHT";
+  pattern_version?: 1 | 2;
+  /** Total de vueltas del proyecto: W cuando traversal_axis === "COLUMN", H cuando "ROW". */
   total_rows: number;
   created_at: string;
 }
