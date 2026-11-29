@@ -17,7 +17,9 @@ export type ReleaseBDomain =
   | "journal_notes"
   | "calendar_events"
   | "habit_definitions"
-  | "habit_completions";
+  | "habit_completions"
+  | "cinema_entries"
+  | "wishlist_items";
 
 export interface UniversalStoredRow {
   ownerId: string;
@@ -159,6 +161,35 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
       occurrenceDate: String(raw.occurrenceDate ?? raw.occurrence_date ?? new Date().toISOString().slice(0, 10)).slice(0, 10),
       completed: raw.completed === undefined ? true : Boolean(raw.completed),
       notes: String(raw.notes ?? "").slice(0, 600),
+    };
+  }
+  if (domain === "cinema_entries") {
+    const ratingVal = raw.rating !== undefined && raw.rating !== null ? Math.max(1, Math.min(5, Math.floor(Number(raw.rating)))) : null;
+    return {
+      title: String(raw.title ?? "Título").trim().slice(0, 200) || "Título",
+      kind: ["movie", "series", "musical"].includes(String(raw.kind)) ? String(raw.kind) : "movie",
+      status: ["watchlist", "watching", "watched", "favorite"].includes(String(raw.status)) ? String(raw.status) : "watchlist",
+      rating: Number.isFinite(ratingVal) ? ratingVal : null,
+      season: raw.season !== undefined && raw.season !== null ? Math.max(0, Math.floor(Number(raw.season) || 0)) : null,
+      episode: raw.episode !== undefined && raw.episode !== null ? Math.max(0, Math.floor(Number(raw.episode) || 0)) : null,
+      favoriteSongOrScene: typeof (raw.favoriteSongOrScene ?? raw.favorite_song_or_scene) === "string"
+        ? String(raw.favoriteSongOrScene ?? raw.favorite_song_or_scene).slice(0, 400)
+        : null,
+      notes: String(raw.notes ?? "").slice(0, 2000),
+      watchedAt: typeof (raw.watchedAt ?? raw.watched_at) === "string" ? String(raw.watchedAt ?? raw.watched_at) : null,
+      isFavorite: Boolean(raw.isFavorite ?? raw.is_favorite),
+    };
+  }
+  if (domain === "wishlist_items") {
+    return {
+      name: String(raw.name ?? "Deseo").trim().slice(0, 200) || "Deseo",
+      costGp: Math.max(1, Math.floor(Number(raw.costGp ?? raw.cost_gp) || 1)),
+      priority: Math.max(1, Math.min(5, Math.floor(Number(raw.priority) || 3))),
+      url: typeof raw.url === "string" ? raw.url.slice(0, 500) : null,
+      category: String(raw.category ?? "general").trim().slice(0, 80) || "general",
+      notes: String(raw.notes ?? "").slice(0, 1000),
+      isRedeemed: Boolean(raw.isRedeemed ?? raw.is_redeemed),
+      redeemedAt: typeof (raw.redeemedAt ?? raw.redeemed_at) === "string" ? String(raw.redeemedAt ?? raw.redeemed_at) : null,
     };
   }
   // reading_books
@@ -416,6 +447,8 @@ const DOMAIN_META: Record<ReleaseBDomain, { table: string; rpc: string; searchCo
   calendar_events: { table: "calendar_events", rpc: "apply_calendar_event", searchCol: "title" },
   habit_definitions: { table: "habit_definitions", rpc: "apply_habit_definition", searchCol: "name" },
   habit_completions: { table: "habit_completions", rpc: "apply_habit_completion", searchCol: "occurrence_date" },
+  cinema_entries: { table: "cinema_entries", rpc: "apply_cinema_entry", searchCol: "title" },
+  wishlist_items: { table: "wishlist_items", rpc: "apply_wishlist_item", searchCol: "name" },
 };
 
 function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): UniversalStoredRow {
@@ -517,6 +550,34 @@ function payloadToRpcFields(domain: ReleaseBDomain, payload: Record<string, unkn
       occurrence_date: payload.occurrenceDate,
       completed: payload.completed ?? true,
       notes: payload.notes ?? "",
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "cinema_entries") {
+    return {
+      title: payload.title,
+      kind: payload.kind ?? "movie",
+      status: payload.status ?? "watchlist",
+      rating: payload.rating ?? null,
+      season: payload.season ?? null,
+      episode: payload.episode ?? null,
+      favorite_song_or_scene: payload.favoriteSongOrScene ?? null,
+      notes: payload.notes ?? "",
+      watched_at: payload.watchedAt ?? null,
+      is_favorite: payload.isFavorite ?? false,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "wishlist_items") {
+    return {
+      name: payload.name,
+      cost_gp: payload.costGp ?? 0,
+      priority: payload.priority ?? 3,
+      url: payload.url ?? null,
+      category: payload.category ?? "general",
+      notes: payload.notes ?? "",
+      is_redeemed: payload.isRedeemed ?? false,
+      redeemed_at: payload.redeemedAt ?? null,
       deleted_at: deletedAt,
     };
   }

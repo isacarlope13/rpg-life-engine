@@ -28,6 +28,8 @@ const BLOCK1_LABELS: Record<ReleaseBDomain, string> = {
   calendar_events: "Evento",
   habit_definitions: "Hábito",
   habit_completions: "Registro Hábito",
+  cinema_entries: "Cine",
+  wishlist_items: "Wishlist",
 };
 
 const UNIVERSAL_TRASH_DOMAINS: ReleaseBDomain[] = [
@@ -38,6 +40,8 @@ const UNIVERSAL_TRASH_DOMAINS: ReleaseBDomain[] = [
   "calendar_events",
   "habit_definitions",
   "habit_completions",
+  "cinema_entries",
+  "wishlist_items",
 ];
 
 export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {

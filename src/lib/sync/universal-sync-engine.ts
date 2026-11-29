@@ -23,6 +23,8 @@ export type SyncEntityDomain =
   | "calendar_events"
   | "habit_definitions"
   | "habit_completions"
+  | "cinema_entries"
+  | "wishlist_items"
   | "rubik_cubes";
 
 export type SyncStatusLabel =
