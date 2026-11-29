@@ -19,6 +19,7 @@ import { createBestSyncStore, isQuotaError, migrateLegacyQueue, type SyncOpStore
 import { createBestLockProvider, type SyncLockProvider } from "../core/locks.ts";
 import {
   TransportError,
+  type SyncStatusSummary,
   type EntityAdapter,
   type KeyValueStore,
   type SyncOperation,
@@ -58,6 +59,9 @@ export interface GymConflictView {
 }
 
 export interface GymSyncSnapshot {
+  isOnline?: boolean;
+  queueSummary?: SyncStatusSummary;
+  deletedSets?: SyncRecordEnvelope[];
   state: GymVisibleSyncState;
   label: string;
   sets: GymSetRecord[];
@@ -83,6 +87,7 @@ export interface GymHttpFetch {
 export const GYM_SETS_ADAPTER: EntityAdapter = {
   domain: "gym_sets",
   maxBatch: 50,
+  serverConfirmsReplays: true,
   validate(record: SyncRecordEnvelope): string | null {
     const p = record.payload;
     if (typeof p.exerciseName !== "string" || p.exerciseName.trim().length === 0) {
@@ -344,6 +349,7 @@ export class GymSyncController {
         return this.getSnapshot();
       }
       if (!res.ok) {
+        this.serverConfirmed = false;
         this.lastError = `Error al consultar la nube (${res.status}).`;
         return this.getSnapshot();
       }
@@ -356,6 +362,7 @@ export class GymSyncController {
       } | null;
 
       if (!data || !data.success) {
+        this.serverConfirmed = false;
         this.lastError = "Respuesta inválida al consultar la nube.";
         return this.getSnapshot();
       }
@@ -384,6 +391,7 @@ export class GymSyncController {
       }
       try { this.saveCache(); } catch { /* error ya registrado en lastError */ }
     } catch (e) {
+      this.serverConfirmed = false;
       this.lastError = e instanceof Error ? e.message : "Error de red al hidratar.";
     } finally {
       this.isSyncing = false;
@@ -415,6 +423,7 @@ export class GymSyncController {
     await this.applyPendingOpsToView();
     const current = this.records.get(clientId);
     if (!current) throw new SyncCoreError("NOT_FOUND", `Serie no encontrada: ${clientId}`);
+    if (current.envelope.deletedAt) throw new SyncCoreError("INVALID", "Restaura la serie antes de editarla.");
     const base = envelopeToGymSet(current.envelope);
     const updated: GymSetRecord = { ...base, ...patch, id: clientId, isDemo: false, dataOrigin: "real_local" };
     const nextVersion = current.envelope.version + 1;
@@ -462,6 +471,27 @@ export class GymSyncController {
     return this.getSnapshot();
   }
 
+  async restoreSet(clientId: string): Promise<GymSyncSnapshot> {
+    const ops = await this.applyPendingOpsToView();
+    const current = this.records.get(clientId);
+    if (!current?.envelope.deletedAt || !current.serverVersion ||
+        ops.some((op) => op.record.clientId === clientId)) {
+      throw new SyncCoreError("INVALID", "La restauracion requiere una baja confirmada y ninguna operacion pendiente.");
+    }
+    const record = {
+      ...current.envelope,
+      deletedAt: null,
+      restore: true,
+      version: current.envelope.version + 1,
+      updatedAt: new Date(this.now()).toISOString(),
+      dataOrigin: "real_local" as const,
+    };
+    await this.queue.enqueue({ record, expectedVersion: current.serverVersion });
+    this.records.set(clientId, { envelope: record, serverVersion: current.serverVersion });
+    if (this.isOnlineFn()) return this.syncNow();
+    return this.getSnapshot();
+  }
+
   async syncNow(): Promise<GymSyncSnapshot> {
     const online = this.isOnlineFn();
     if (!online) return this.getSnapshot();
@@ -482,7 +512,7 @@ export class GymSyncController {
           if (!stillQueued.has(op.idempotencyKey)) {
             const cur = this.records.get(op.record.clientId);
             const confirmedVersion = op.expectedVersion ? op.expectedVersion + 1 : 1;
-            const syncedVersion = Math.max(op.record.version, confirmedVersion);
+            const syncedVersion = confirmedVersion;
             if (cur) {
               this.records.set(op.record.clientId, {
                 envelope: { ...cur.envelope, version: syncedVersion, dataOrigin: "real_synced" },
@@ -592,6 +622,18 @@ export class GymSyncController {
       state,
       label: GYM_SYNC_STATE_LABELS[state],
       sets: activeSets,
+      isOnline: online,
+      queueSummary: {
+        ...status,
+        label: state === "SAVED_CLOUD" ? "SINCRONIZADO"
+          : state === "OFFLINE" ? "SIN_CONEXION"
+          : state === "CONFLICT" ? "CONFLICTO_REQUIERE_REVISION"
+          : state === "ERROR" ? "ERROR_RECUPERABLE" : "PENDIENTE_DE_SINCRONIZAR",
+      },
+      deletedSets: [...this.records.values()]
+        .filter(({ envelope, serverVersion }) => envelope.deletedAt && envelope.version === serverVersion &&
+          !ops.some((op) => op.record.clientId === envelope.clientId))
+        .map(({ envelope }) => envelope),
       pendingCount,
       conflictCount: status.conflicts,
       failedCount: status.failed,

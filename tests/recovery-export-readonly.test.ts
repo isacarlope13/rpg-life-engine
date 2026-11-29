@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { readHistoricalBackupForReview } from "../src/lib/recovery/historical-reconciliation.ts";
 import {
   exportLocalRecoveryBundle,
   inventoryLocalRecoveryData,
@@ -100,4 +101,20 @@ describe("Release prioritario — Exportación de respaldo solo lectura", () => 
     const panel = fs.readFileSync("src/components/cozy/recovery-export-readonly-panel.tsx", "utf8");
     assert.equal(/\.setItem\(|\.removeItem\(|\.clear\(|method:\s*["'](POST|PUT|PATCH|DELETE)/i.test(panel), false);
   });
+});
+
+test("reviews the encrypted format, validates declared ownership and flags ownerless history", async () => {
+  const storage = makeReadOnlyStorage({
+    oakhaven_gym_sets_v1: JSON.stringify([{ id: "one", ownerId: "owner-a" }]),
+    oakhaven_bank_accounts_v1: JSON.stringify([{ id: "old", balanceCop: 100 }]),
+  });
+  const bundle = await exportLocalRecoveryBundle({ storage, deviceId: "historical-test" });
+  const encrypted = await encryptBackupJson(JSON.stringify(bundle), "fixture-password");
+  const raw = JSON.stringify(encrypted);
+  const result = await readHistoricalBackupForReview(raw, "fixture-password", "owner-a");
+  assert.equal(result.bundle.checksumVerified, true);
+  assert.equal(result.ownership, "unverified");
+  await assert.rejects(readHistoricalBackupForReview(raw, "fixture-password", "owner-b"));
+  await assert.rejects(readHistoricalBackupForReview(raw, "incorrect-password", "owner-a"));
+  assert.equal(storage.writesAttempted, 0);
 });

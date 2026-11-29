@@ -31,11 +31,20 @@ async function asUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
 }
 
 function createPgliteGymStore(): GymSetStore {
+  async function mutate(userId: string, clientId: string, expected: number | null, action: string, fields: GymFields) {
+    return asUser(userId, async () => {
+      const result = await db.query<{ changed: number }>(
+        "SELECT public.apply_gym_workout_set($1, $2, $3, $4, $5) AS changed",
+        [userId, clientId, expected, action, JSON.stringify(fields)]
+      );
+      return result.rows[0].changed;
+    });
+  }
   return {
     async get(userId, clientId) {
       return asUser(userId, async () => {
         const r = await db.query<GymRow>(
-          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at
+          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at, last_action
            FROM public.gym_workout_sets WHERE user_id = $1 AND client_id = $2`,
           [userId, clientId]
         );
@@ -43,44 +52,16 @@ function createPgliteGymStore(): GymSetStore {
       });
     },
     async insert(userId, row) {
-      try {
-        await asUser(userId, async () => {
-          await db.query(
-            `INSERT INTO public.gym_workout_sets
-             (user_id, client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-            [
-              userId, row.client_id, row.session_id, row.exercise_name, row.set_number,
-              row.reps, row.weight_kg, row.rpe, row.completed, row.deleted_at, row.version,
-            ]
-          );
-        });
-        return { duplicate: false };
-      } catch (e) {
-        const code = (e as { code?: string }).code;
-        if (code === "23505") return { duplicate: true };
-        throw e;
-      }
+      const changed = await mutate(userId, row.client_id, null, row.deleted_at ? "delete" : "create", row);
+      return { duplicate: changed === 0 };
     },
-    async updateCas(userId, clientId, expectedVersion, f: GymFields, newVersion) {
-      return asUser(userId, async () => {
-        const r = await db.query<{ client_id: string }>(
-          `UPDATE public.gym_workout_sets
-           SET session_id=$1, exercise_name=$2, set_number=$3, reps=$4, weight_kg=$5, rpe=$6, completed=$7, deleted_at=$8, version=$9
-           WHERE user_id=$10 AND client_id=$11 AND version=$12
-           RETURNING client_id`,
-          [
-            f.session_id, f.exercise_name, f.set_number, f.reps, f.weight_kg, f.rpe, f.completed,
-            f.deleted_at, newVersion, userId, clientId, expectedVersion,
-          ]
-        );
-        return r.rows.length;
-      });
+    async updateCas(userId, clientId, expectedVersion, fields, _newVersion, restore) {
+      return mutate(userId, clientId, expectedVersion, restore ? "restore" : fields.deleted_at ? "delete" : "edit", fields);
     },
     async list(userId, limit) {
       return asUser(userId, async () => {
         const r = await db.query<GymRow>(
-          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at
+          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at, last_action
            FROM public.gym_workout_sets WHERE user_id = $1 ORDER BY updated_at DESC LIMIT $2`,
           [userId, limit]
         );
@@ -227,33 +208,27 @@ describe("SQL piloto gym_workout_sets + idempotencia en servidor (PGlite)", () =
     assert.equal((await store.get(USER_B, "set-1"))?.reps, 20);
   });
 
-  test("guardia en DB: bloquea bypass de versión, rollback de versión y mutación de client_id por UPDATE directo", async () => {
-    // Intento de INSERT con version != 1 rechazado
-    await assert.rejects(
-      asUser(USER_A, () =>
-        db.query(
-          `INSERT INTO public.gym_workout_sets (user_id, client_id, exercise_name, version) VALUES ($1, 'bad-v', 'Curl', 5)`,
-          [USER_A]
-        )
-      )
-    );
-    // Intento de UPDATE sin incrementar versión rechazado (no se puede eludir CAS)
-    await assert.rejects(
-      asUser(USER_A, () =>
-        db.query(
-          `UPDATE public.gym_workout_sets SET reps = 999 WHERE user_id = $1 AND client_id = 'set-1'`,
-          [USER_A]
-        )
-      )
-    );
-    // Intento de mutar client_id rechazado
-    await assert.rejects(
-      asUser(USER_A, () =>
-        db.query(
-          `UPDATE public.gym_workout_sets SET client_id = 'hijacked', version = version + 1 WHERE user_id = $1 AND client_id = 'set-1'`,
-          [USER_A]
-        )
-      )
-    );
+  test("privilegios de escritura de tabla reservados a la RPC", async () => {
+    const result = await db.query<{ direct: boolean; rpc: boolean }>(`
+      SELECT has_table_privilege('authenticated', 'public.gym_workout_sets', 'INSERT, UPDATE, DELETE, TRUNCATE')
+        OR has_any_column_privilege('authenticated', 'public.gym_workout_sets', 'INSERT, UPDATE') AS direct,
+        has_function_privilege('authenticated',
+          'public.apply_gym_workout_set(uuid,text,integer,text,jsonb)', 'EXECUTE') AS rpc
+    `);
+    assert.deepEqual(result.rows, [{ direct: false, rpc: true }]);
+  });
+
+  test("una serie eliminada solo vuelve con restauración explícita y conserva sus datos", async () => {
+    const store = createPgliteGymStore();
+    const edit = env(USER_A, "set-1", 4, { reps: 20 }, null, 3);
+    const blocked = await applyGymSyncRecords(store, USER_A, [edit]);
+    assert.equal(blocked.conflicts[0].remoteRecord?.version, 3);
+    assert.ok((await store.get(USER_A, "set-1"))?.deleted_at);
+
+    const restore = { ...edit, restore: true };
+    assert.equal((await applyGymSyncRecords(store, USER_A, [restore])).serverVersions["set-1"], 4);
+    assert.deepEqual(await store.get(USER_A, "set-1").then((row) => [row?.deleted_at, row?.reps]), [null, 12]);
+    assert.deepEqual((await applyGymSyncRecords(store, USER_A, [restore])).replayed, ["set-1"]);
+    assert.equal((await applyGymSyncRecords(store, USER_A, [edit])).conflicts.length, 1);
   });
 });

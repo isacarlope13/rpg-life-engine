@@ -43,11 +43,20 @@ async function asUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
 }
 
 function createPgliteGymStore(): GymSetStore {
+  async function mutate(userId: string, clientId: string, expected: number | null, action: string, fields: GymFields) {
+    return asUser(userId, async () => {
+      const result = await db.query<{ changed: number }>(
+        "SELECT public.apply_gym_workout_set($1, $2, $3, $4, $5) AS changed",
+        [userId, clientId, expected, action, JSON.stringify(fields)]
+      );
+      return result.rows[0].changed;
+    });
+  }
   return {
     async get(userId, clientId) {
       return asUser(userId, async () => {
         const r = await db.query<GymRow>(
-          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at
+          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at, last_action
            FROM public.gym_workout_sets WHERE user_id=$1 AND client_id=$2`,
           [userId, clientId]
         );
@@ -55,42 +64,16 @@ function createPgliteGymStore(): GymSetStore {
       });
     },
     async insert(userId, row) {
-      try {
-        await asUser(userId, async () => {
-          await db.query(
-            `INSERT INTO public.gym_workout_sets
-             (user_id, client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-            [
-              userId, row.client_id, row.session_id, row.exercise_name, row.set_number,
-              row.reps, row.weight_kg, row.rpe, row.completed, row.deleted_at, row.version,
-            ]
-          );
-        });
-        return { duplicate: false };
-      } catch (e) {
-        if ((e as { code?: string }).code === "23505") return { duplicate: true };
-        throw e;
-      }
+      const changed = await mutate(userId, row.client_id, null, row.deleted_at ? "delete" : "create", row);
+      return { duplicate: changed === 0 };
     },
-    async updateCas(userId, clientId, expectedVersion, f: GymFields, newVersion) {
-      return asUser(userId, async () => {
-        const r = await db.query<{ client_id: string }>(
-          `UPDATE public.gym_workout_sets
-           SET session_id=$1, exercise_name=$2, set_number=$3, reps=$4, weight_kg=$5, rpe=$6, completed=$7, deleted_at=$8, version=$9
-           WHERE user_id=$10 AND client_id=$11 AND version=$12 RETURNING client_id`,
-          [
-            f.session_id, f.exercise_name, f.set_number, f.reps, f.weight_kg, f.rpe, f.completed,
-            f.deleted_at, newVersion, userId, clientId, expectedVersion,
-          ]
-        );
-        return r.rows.length;
-      });
+    async updateCas(userId, clientId, expectedVersion, fields, _newVersion, restore) {
+      return mutate(userId, clientId, expectedVersion, restore ? "restore" : fields.deleted_at ? "delete" : "edit", fields);
     },
     async list(userId, limit) {
       return asUser(userId, async () => {
         const r = await db.query<GymRow>(
-          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at
+          `SELECT client_id, session_id, exercise_name, set_number, reps, weight_kg, rpe, completed, deleted_at, version, updated_at, last_action
            FROM public.gym_workout_sets WHERE user_id=$1 ORDER BY updated_at DESC LIMIT $2`,
           [userId, limit]
         );
@@ -447,6 +430,23 @@ describe("Piloto Gimnasio (integración local: Sync Core + IndexedDB + PGlite RL
     assert.equal(snap.sets.some((s) => s.id === "online-1"), true);
     assert.equal(snap.sets.some((s) => s.id === "off-1"), true);
     assert.equal(snap.sets.some((s) => s.id === "del-1"), false, "series archivadas no reaparecen activas");
+  });
+
+  test("restores a confirmed tombstone from a clean controller", async () => {
+    const clean = new GymSyncController({
+      ownerId: OWNER_A,
+      store: new IndexedDbSyncStore(new IDBFactory(), "gym-restore"),
+      cacheKv: makeKv(),
+      fetchFn: createPgliteSyncFetch({ sessionUserId: () => OWNER_A }),
+    });
+    const hydrated = await clean.hydrateFromCloud();
+    assert.ok(hydrated.deletedSets?.some((record) => record.clientId === "del-1"));
+    await assert.rejects(clean.updateSet("del-1", { reps: 15 }));
+    const restored = await clean.restoreSet("del-1");
+    assert.equal(restored.state, "SAVED_CLOUD");
+    assert.equal(restored.sets.find((set) => set.id === "del-1")?.reps, 10);
+    assert.equal(restored.deletedSets?.some((record) => record.clientId === "del-1"), false);
+    assert.equal((await createPgliteGymStore().get(OWNER_A, "del-1"))?.deleted_at, null);
   });
 
   test("15. Regresión de métricas de Gimnasio, XP y GP intactos", () => {

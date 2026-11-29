@@ -6,7 +6,8 @@
  * Jamás inventa métricas ni muestra "Sincronizado" sin confirmación real del servidor.
  */
 import React from "react";
-import { Cloud, CloudOff, RefreshCw, AlertTriangle, CheckCircle2, ShieldCheck, Trash2 } from "lucide-react";
+import { Cloud, CloudOff, RefreshCw, AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
+import { buildSyncCenterModuleRows } from "@/lib/sync/center/real-center-selectors";
 import type { SyncStatusSummary } from "@/lib/sync/core/types";
 
 export interface SyncCenterPanelProps {
@@ -31,7 +32,11 @@ export function SyncCenterPanel({
   onOpenTrashCenter,
 }: SyncCenterPanelProps) {
   const totalPending = summary.pending + summary.retrying + summary.inFlight;
-  const domainEntries = Object.entries(summary.byDomain);
+  const sections = buildSyncCenterModuleRows({
+    summary,
+    remoteConfirmedDomains: new Set(),
+    pilotQaCertified: false,
+  });
 
   return (
     <div className="space-y-4">
@@ -79,23 +84,14 @@ export function SyncCenterPanel({
 
         <div className="space-y-1.5">
           <h4 className="text-xs font-black text-[#3A2E2B]">Estado por módulo</h4>
-          {domainEntries.length === 0 ? (
-            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>Sin operaciones pendientes en cola.</span>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {domainEntries.map(([dom, stats]) => (
-                <div key={dom} className="flex items-center justify-between rounded-xl border border-[#3A2E2B]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs">
-                  <span className="font-black text-[#3A2E2B]">{dom}</span>
-                  <span className="font-mono text-[11px] text-[#5C4B3B]">
-                    pend: {stats.pending} · conf: {stats.conflicts} · err: {stats.failed}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="space-y-1">
+            {sections.map((section) => (
+              <div key={section.kind} className="rounded-xl border border-[#3A2E2B]/20 bg-[#FAF6EE] px-3 py-1.5 text-xs">
+                <span className="font-black">{section.label}</span>
+                <p>{section.kind === "gym_sets" && lastConfirmedSyncAt ? "Conexion remota confirmada en esta sesion. " : ""}{section.note}</p>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2 pt-1">

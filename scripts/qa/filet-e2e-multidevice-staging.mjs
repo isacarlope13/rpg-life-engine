@@ -1,130 +1,144 @@
-/**
- * OAKHAVEN — FASE 1: PROTOCOLO E2E MULTIDISPOSITIVO (10 PASOS) CONTRA STAGING QA
- * ==============================================================================
- * Target EXCLUSIVO: Staging QA (tklsdqfuzbyyaxqezlab). Jamás apunta a producción.
- *
- * Requisitos previos para ejecutar:
- *   1. Instalar Playwright en entorno de QA: `npx playwright install chromium`
- *   2. Arrancar la app contra staging QA (`QA_APP_URL`, ej. http://127.0.0.1:3100)
- *      configurada con las variables de `tklsdqfuzbyyaxqezlab` y una cuenta temporal QA.
- *   3. Ejecutar con credenciales temporales en memoria (sin guardarlas en archivos):
- *        $env:QA_APP_URL = "http://127.0.0.1:3100"
- *        $env:QA_TEST_EMAIL = "<qa-temp-email>"
- *        $env:QA_TEST_PASSWORD = "<qa-temp-password>"
- *        node scripts/qa/filet-e2e-multidevice-staging.mjs
- */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import {
+  createVersionedPattern,
+  DEFAULT_NEW_PATTERN_TRAVERSAL,
+  resolveTraversalConfig,
+  traverseFiletMatrix,
+} from "../../src/lib/sanctuary/filet-crochet-engine.ts";
 
-const APP_URL = (process.env.QA_APP_URL || "").trim();
-const EMAIL = (process.env.QA_TEST_EMAIL || "").trim();
-const PASSWORD = (process.env.QA_TEST_PASSWORD || "").trim();
+const origin = "http://127.0.0.1:3100";
+const qaRef = "tklsdqfuzbyyaxqezlab";
+const qaHost = qaRef + ".supabase.co";
+const accounts = [
+  [process.env.QA_TEST_EMAIL, process.env.QA_TEST_PASSWORD],
+  [process.env.QA_TEST_EMAIL_B, process.env.QA_TEST_PASSWORD_B],
+];
 
-if (!APP_URL || !EMAIL || !PASSWORD) {
-  console.error(
-    "BLOCKED: Define QA_APP_URL, QA_TEST_EMAIL y QA_TEST_PASSWORD en memoria apuntando a staging QA (tklsdqfuzbyyaxqezlab)."
-  );
-  process.exit(2);
-}
-const PROD_REF = "rauxyrqvebyupdbhfwdz";
-const QA_REF = "tklsdqfuzbyyaxqezlab";
-const appHost = (() => { try { return new URL(APP_URL).hostname; } catch { return ""; } })();
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-const extraHosts = (process.env.QA_ALLOWED_HOSTS || "").split(",").map((s) => s.trim()).filter(Boolean);
-if (!appHost || (!LOCAL_HOSTS.has(appHost) && !extraHosts.includes(appHost))) {
-  console.error("REFUSED: QA_APP_URL debe ser localhost o un host listado explícitamente en QA_ALLOWED_HOSTS (staging).");
-  process.exit(2);
-}
-if (/production/i.test(appHost) || APP_URL.includes(PROD_REF) || extraHosts.some((h) => h.includes(PROD_REF))) {
-  console.error("REFUSED: Este script E2E jamás debe ejecutarse contra producción.");
-  process.exit(2);
-}
-
-/** Aborta cualquier request del navegador hacia Supabase de producción u otros proyectos distintos de QA. */
-function isForbiddenRequest(url) {
-  if (url.includes(PROD_REF)) return true;
-  const m = url.match(/https?:\/\/([a-z0-9]+)\.supabase\.co/i);
-  return !!m && m[1] !== QA_REF;
-}
-async function guardContext(context) {
-  await context.route("**/*", (route) =>
-    isForbiddenRequest(route.request().url()) ? route.abort("blockedbyclient") : route.continue()
-  );
-}
-
-let playwright;
-try {
-  playwright = await import("playwright");
-} catch {
-  console.error("BLOCKED: Playwright no está instalado. Ejecuta `npm i -D playwright && npx playwright install chromium`.");
+if ((process.env.QA_APP_URL || origin) !== origin ||
+    accounts.some(([email, password]) => !email?.endsWith("@oakhaven.test") || !password) ||
+    accounts[0][0] === accounts[1][0]) {
+  console.error("BLOCKED: se necesitan dos cuentas temporales distintas @oakhaven.test y el lanzador local de QA.");
   process.exit(2);
 }
 
-async function loginContext(browser, label) {
-  const context = await browser.newContext(); // Contexto 100% limpio, sin localStorage compartido
-  await guardContext(context);
+const preflight = await fetch(origin + "/login", { redirect: "error" });
+assert.equal(preflight.headers.get("x-oakhaven-qa"), qaRef, "Instancia QA aislada requerida antes de enviar credenciales");
+
+const { chromium } = await import("playwright");
+const browser = await chromium.launch();
+const unexpectedHosts = new Set();
+const observedHosts = new Set();
+async function login(account) {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname.endsWith(".supabase.co")) {
+      observedHosts.add(url.hostname);
+      if (url.hostname !== qaHost) {
+        unexpectedHosts.add(url.hostname);
+        await route.abort();
+        return;
+      }
+    }
+    await route.continue();
+  });
   const page = await context.newPage();
-  await page.goto(`${APP_URL}/login`, { waitUntil: "networkidle" });
-  await page.fill('input[type="email"]', EMAIL);
-  await page.fill('input[type="password"]', PASSWORD);
+  await page.goto(origin + "/login");
+  await page.fill('input[type="email"]', account[0]);
+  await page.fill('input[type="password"]', account[1]);
   await page.click('button[type="submit"]');
-  await page.waitForURL(/\/(cozy|dashboard|play)/, { timeout: 20_000 });
-  console.log(`✔ [${label}] Sesión iniciada en contexto limpio`);
+  await page.waitForURL(/\/((cozy|dashboard|play)([/?#]|$))/, { timeout: 20_000 });
   return { context, page };
 }
 
-const browser = await playwright.chromium.launch({ headless: true });
+function call(page, path, body, headers = {}) {
+  return page.evaluate(async ({ path, body, headers }) => {
+    const response = await fetch(path, {
+      cache: "no-store",
+      ...(body && {
+        method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", ...headers },
+      }),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { path, body, headers });
+}
+
+const filetPath = "/api/filet/workspace";
+const gymPath = "/api/sync?domain=gym_sets";
 try {
-  // Paso 1–2: Navegador A crea patrón Filet (COLUMN + BOTTOM_LEFT) y confirma guardado remoto
-  const { context: ctxA, page: pageA } = await loginContext(browser, "Browser-A");
-  await pageA.goto(`${APP_URL}/cozy`, { waitUntil: "networkidle" });
+  const a = await login(accounts[0]);
+  const b = await login(accounts[1]);
+  const before = await call(a.page, filetPath);
+  assert.equal(before.status, 200);
+  const now = new Date().toISOString();
+  const matrix = [[1, 0], [0, 0], [1, 1]];
+  const column = createVersionedPattern({
+    id: randomUUID(), title: "QA COLUMN", matrix, traversal: DEFAULT_NEW_PATTERN_TRAVERSAL, nowIso: now,
+  });
+  const historical = createVersionedPattern({ id: randomUUID(), title: "QA ROW", matrix, nowIso: now });
+  const workspace = {
+    schemaVersion: 1, collections: [],
+    ...before.body.workspace,
+    updatedAt: now,
+    patterns: [...(before.body.workspace?.patterns || []), column, historical],
+  };
+  const saved = await call(a.page, filetPath, {
+    operationId: randomUUID(), baseRevision: before.body.revision, workspace,
+  }, { "x-oakhaven-filet-write": "1" });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.status, "applied");
+  const clean = await login(accounts[0]);
+  const remote = await call(clean.page, filetPath);
+  assert.equal(remote.status, 200);
+  assert.equal(remote.body.revision, saved.body.revision);
+  const getPattern = (id) => remote.body.workspace.patterns.find((pattern) => pattern.id === id);
+  assert.deepEqual(getPattern(column.id), JSON.parse(JSON.stringify(column)));
+  const passes = traverseFiletMatrix(matrix, getPattern(column.id).versions[0].traversal);
+  assert.deepEqual(passes.map((pass) => pass.readingDirection), ["btt", "ttb"]);
+  assert.deepEqual(passes[0].coordinates[0], { row: 2, col: 0 });
+  assert.deepEqual(getPattern(historical.id), JSON.parse(JSON.stringify(historical)));
+  assert.equal(resolveTraversalConfig(getPattern(historical.id).versions[0].traversal).traversalAxis, "ROW");
+  console.log("Filet API: matriz, version, orientacion, ROW historico y lectura desde otro contexto.");
 
-  // Paso 3–4: Navegador B inicia sesión en contexto limpio y verifica recuperación remota
-  const { context: ctxB, page: pageB } = await loginContext(browser, "Browser-B");
-  await pageB.goto(`${APP_URL}/cozy`, { waitUntil: "networkidle" });
-
-  // Paso 5–6: Verificación de estado /api/filet/workspace en ambos contextos independientes
-  const wsA = await pageA.evaluate(async () => {
-    const r = await fetch("/api/filet/workspace", { cache: "no-store" });
-    return { status: r.status, body: await r.json().catch(() => null) };
-  });
-  const wsB = await pageB.evaluate(async () => {
-    const r = await fetch("/api/filet/workspace", { cache: "no-store" });
-    return { status: r.status, body: await r.json().catch(() => null) };
-  });
-  assert.equal(wsA.status, 200, `Browser-A /api/filet/workspace devolvió ${wsA.status}`);
-  assert.equal(wsB.status, 200, `Browser-B /api/filet/workspace devolvió ${wsB.status}`);
-  console.log("✔ [Pasos 1-6] Ambos contextos independientes leen el mismo estado remoto de /api/filet/workspace");
-
-  // Paso 7–9: Cierre de sesión y recuperación en Navegador C completamente limpio
-  await ctxA.close();
-  await ctxB.close();
-  const { context: ctxC, page: pageC } = await loginContext(browser, "Browser-C-Clean");
-  const wsC = await pageC.evaluate(async () => {
-    const r = await fetch("/api/filet/workspace", { cache: "no-store" });
-    return { status: r.status, body: await r.json().catch(() => null) };
-  });
-  assert.equal(wsC.status, 200);
-  console.log("✔ [Pasos 7-9] Recuperación confirmada en contexto limpio tras logout/login");
-
-  // Paso 10: Simulación de pérdida de conexión y recuperación
-  await ctxC.setOffline(true);
-  const offlineFailed = await pageC.evaluate(async () => {
-    try {
-      await fetch("/api/filet/workspace", { cache: "no-store" });
-      return false;
-    } catch {
-      return true;
-    }
-  });
-  assert.equal(offlineFailed, true, "Se esperaba fallo de red en modo offline");
-  await ctxC.setOffline(false);
-  const recovered = await pageC.evaluate(async () => {
-    const r = await fetch("/api/filet/workspace", { cache: "no-store" });
-    return r.status;
-  });
-  assert.equal(recovered, 200);
-  console.log("✔ [Paso 10] Reconexión tras pérdida de red verificada sin duplicados");
-  await ctxC.close();
+  const set = {
+    clientId: randomUUID(), version: 1, updatedAt: now, deletedAt: null,
+    payload: { exerciseName: "QA exercise", setNumber: 1, reps: 8, weightKg: 12, rpe: 7, completed: false },
+  };
+  const send = (page, record) => call(page, "/api/sync", { domain: "gym_sets", records: [record] });
+  const find = async (page) => {
+    const response = await call(page, gymPath);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.synced, true);
+    return response.body.records.find((record) => record.clientId === set.clientId);
+  };
+  assert.deepEqual((await send(a.page, set)).body.appliedClientIds, [set.clientId]);
+  assert.deepEqual((await send(a.page, set)).body.replayedClientIds, [set.clientId]);
+  assert.equal((await find(clean.page)).version, 1);
+  assert.equal(await find(b.page), undefined);
+  const edit = { ...set, version: 2, expectedVersion: 1, payload: { ...set.payload, reps: 9 } };
+  const otherEdit = { ...edit, payload: { ...edit.payload, reps: 10 } };
+  const writes = await Promise.all([send(a.page, edit), send(clean.page, otherEdit)]);
+  assert.deepEqual(writes.map(({ body }) => body.appliedClientIds.length).sort(), [0, 1]);
+  assert.deepEqual(writes.map(({ body }) => body.conflicts.length).sort(), [0, 1]);
+  const latest = await find(clean.page);
+  const removal = { ...latest, version: 3, expectedVersion: 2, deletedAt: new Date().toISOString() };
+  await clean.context.setOffline(true);
+  await assert.rejects(find(clean.page));
+  await clean.context.setOffline(false);
+  assert.deepEqual((await send(clean.page, removal)).body.appliedClientIds, [set.clientId]);
+  assert.ok((await find(a.page)).deletedAt);
+  const restoration = { ...removal, version: 4, expectedVersion: 3, deletedAt: null, restore: true };
+  assert.deepEqual((await send(a.page, restoration)).body.appliedClientIds, [set.clientId]);
+  const restored = await find(clean.page);
+  assert.equal(restored.version, 4);
+  assert.equal(restored.deletedAt, null);
+  assert.deepEqual(restored.payload, latest.payload);
+  assert.equal(await find(b.page), undefined);
+  assert.equal(unexpectedHosts.size, 0);
+  console.log("Gimnasio API: creacion, consulta, concurrencia, reintento, aislamiento, reconexion, baja y restauracion.");
+  console.log("Supabase directo desde navegador: " + ([...observedHosts].join(", ") || "sin solicitudes directas observadas"));
 } finally {
   await browser.close();
 }

@@ -250,7 +250,7 @@ export class DurableSyncQueue {
             if (outcome.applied.has(cid)) { report.applied += 1; continue; }
             if (conflict) {
               const r = conflict.remoteRecord;
-              if (r && r.version >= o.record.version && computePayloadHash(r.payload) === computePayloadHash(o.record.payload) && Boolean(r.deletedAt) === Boolean(o.record.deletedAt)) {
+              if (!this.adapters.get(o.domain)?.serverConfirmsReplays && r && r.version >= o.record.version && computePayloadHash(r.payload) === computePayloadHash(o.record.payload) && Boolean(r.deletedAt) === Boolean(o.record.deletedAt)) {
                 report.applied += 1; continue; // replay idempotente verificado
               }
               report.conflicts += 1;

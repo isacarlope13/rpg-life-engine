@@ -16,6 +16,45 @@
 import { computePayloadHash } from "../sync/universal-sync-engine.ts";
 import { guardBackupImportAgainstTombstones, type LifecycleRecord } from "../sync/lifecycle/entity-lifecycle.ts";
 
+import { decryptBackupJson, isEncryptedBackupEnvelope } from "./backup-crypto.ts";
+import {
+  matchAllowlistRule,
+  RECOVERY_MAX_BUNDLE_BYTES,
+  validateAndVerifyRecoveryBundle,
+} from "./data-recovery-center.ts";
+
+export async function readHistoricalBackupForReview(raw: string, passphrase: string, ownerId?: string) {
+  if (new TextEncoder().encode(raw).byteLength > RECOVERY_MAX_BUNDLE_BYTES * 2) {
+    throw new Error("El archivo supera el limite de revision.");
+  }
+  const envelope: unknown = JSON.parse(raw);
+  const plain = isEncryptedBackupEnvelope(envelope) ? await decryptBackupJson(envelope, passphrase) : raw;
+  const validation = await validateAndVerifyRecoveryBundle(plain);
+  if (!validation.bundle || !validation.checksumVerified) throw new Error(validation.errors.join(" "));
+
+  let matchedOwner = false;
+  let unknownOwner = false;
+  for (const entry of validation.bundle.entries) {
+    if (matchAllowlistRule(entry.storageKey)?.moduleId !== entry.moduleId) {
+      throw new Error("El modulo declarado no coincide con la clave del respaldo.");
+    }
+    const records = Array.isArray(entry.payload) ? entry.payload : [entry.payload];
+    for (const record of records) {
+      const owner = record && typeof record === "object"
+        ? (record as Record<string, unknown>).ownerId ?? (record as Record<string, unknown>).user_id
+        : undefined;
+      if (!ownerId || typeof owner !== "string") unknownOwner = true;
+      else if (owner !== ownerId) throw new Error("El respaldo contiene registros asociados a otra cuenta.");
+      else matchedOwner = true;
+    }
+  }
+
+  return {
+    bundle: { ...validation.bundle, checksumVerified: true },
+    ownership: matchedOwner && !unknownOwner ? "matching" as const : "unverified" as const,
+  };
+}
+
 export interface HistoricalBackupEntryInput {
   moduleId: string;
   storageKey: string;
@@ -81,7 +120,7 @@ function extractItems(entry: HistoricalBackupEntryInput, deviceLabel: string, ex
 
 export function previewHistoricalBackupReconciliation(params: {
   bundles: HistoricalBackupBundleInput[];
-  existingTombstones: Pick<LifecycleRecord, "clientId" | "state" | "deletedAt" | "purgedAt">[];
+  existingTombstones: Array<Pick<LifecycleRecord, "clientId" | "state" | "deletedAt" | "purgedAt"> & { moduleId?: string }>;
 }): HistoricalReconciliationDryRunReport {
   const rejectedBundles: HistoricalReconciliationDryRunReport["rejectedBundles"] = [];
   const acceptedDevices: string[] = [];
@@ -99,7 +138,18 @@ export function previewHistoricalBackupReconciliation(params: {
   }
 
   // Guardia anti-resurrección de tombstones
-  const guarded = guardBackupImportAgainstTombstones(allItems, params.existingTombstones);
+  const guarded = {
+    eligible: [] as NormalizedHistoricalItem[],
+    blockedByTombstone: [] as ReturnType<typeof guardBackupImportAgainstTombstones<NormalizedHistoricalItem>>["blockedByTombstone"],
+  };
+  for (const moduleId of new Set(allItems.map((item) => item.moduleId))) {
+    const result = guardBackupImportAgainstTombstones(
+      allItems.filter((item) => item.moduleId === moduleId),
+      params.existingTombstones.filter((tombstone) => !tombstone.moduleId || tombstone.moduleId === moduleId)
+    );
+    guarded.eligible.push(...result.eligible);
+    guarded.blockedByTombstone.push(...result.blockedByTombstone);
+  }
   const blockedByTombstone = guarded.blockedByTombstone.map((b) => ({
     clientId: b.item.clientId,
     moduleId: b.item.moduleId,

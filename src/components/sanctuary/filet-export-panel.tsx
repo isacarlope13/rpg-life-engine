@@ -22,13 +22,12 @@ import {
 import { CozyButton, CozyNotification } from "@/components/cozy/ui";
 import type {
   FiletMeshSize,
-  FiletRowDirection,
   FiletStartCorner,
   FiletStudioWorkspace,
   FiletTraversalAxis,
   FiletTraversalConfig,
 } from "@/lib/sanctuary/filet-crochet-engine";
-import type { FiletGuidedOrientation } from "@/lib/sanctuary/filet-guided-engine";
+import { resolveTraversalConfig } from "@/lib/sanctuary/filet-crochet-engine";
 import {
   buildPrintableInstructionsDocument,
   buildUniversalExportModel,
@@ -97,10 +96,17 @@ export function FiletExportPanel({
 
   // Configuración común (Bloque 1 — Orientación definitiva Fase 6: COLUMN + BOTTOM_LEFT)
   const [meshSize, setMeshSize] = useState<FiletMeshSize>(3);
-  const [traversalAxis, setTraversalAxis] = useState<FiletTraversalAxis>("COLUMN");
-  const [startCorner, setStartCorner] = useState<FiletStartCorner>("BOTTOM_LEFT");
-  const [orientation, setOrientation] = useState<FiletGuidedOrientation>("bottom_to_top");
-  const [firstRowDir, setFirstRowDir] = useState<FiletRowDirection>("ltr");
+  const [traversalOverride, setTraversalOverride] = useState<{
+    patternId: string; version: number; config: FiletTraversalConfig;
+  } | null>(null);
+  const traversalConfig = useMemo(() => {
+    if (traversalOverride && traversalOverride.patternId === selectedPattern?.id &&
+        traversalOverride.version === selectedVersion?.version) return traversalOverride.config;
+    return resolveTraversalConfig(selectedVersion?.traversal);
+  }, [selectedPattern, selectedVersion, traversalOverride]);
+  const { traversalAxis, startCorner } = traversalConfig;
+  const orientation = startCorner.startsWith("TOP") ? "top_to_bottom" : "bottom_to_top";
+  const firstRowDir = startCorner.endsWith("RIGHT") ? "rtl" : "ltr";
   const [marginMm, setMarginMm] = useState<number>(12);
   const [showPerimeterNumbers, setShowPerimeterNumbers] = useState<boolean>(true);
   const [showGridLines, setShowGridLines] = useState<boolean>(true);
@@ -129,15 +135,14 @@ export function FiletExportPanel({
     message: string;
   } | null>(null);
 
-  const traversalConfig = useMemo<FiletTraversalConfig>(
-    () => ({
-      traversalAxis,
-      traversalDirection: "SERPENTINE",
-      startCorner,
-      patternVersion: traversalAxis === "COLUMN" ? 2 : 1,
-    }),
-    [traversalAxis, startCorner]
-  );
+  function overrideTraversal(axis: FiletTraversalAxis, corner: FiletStartCorner) {
+    if (!selectedPattern || !selectedVersion) return;
+    setTraversalOverride({
+      patternId: selectedPattern.id,
+      version: selectedVersion.version,
+      config: { traversalAxis: axis, traversalDirection: "SERPENTINE", startCorner: corner, patternVersion: axis === "COLUMN" ? 2 : 1 },
+    });
+  }
 
   const exportModel = useMemo(() => {
     if (!selectedPattern || !selectedVersion) return null;
@@ -514,8 +519,7 @@ export function FiletExportPanel({
                     value={traversalAxis}
                     onChange={(e) => {
                       const nextAxis = e.target.value as FiletTraversalAxis;
-                      setTraversalAxis(nextAxis);
-                      if (nextAxis === "COLUMN") setStartCorner("BOTTOM_LEFT");
+                      overrideTraversal(nextAxis, nextAxis === "COLUMN" ? "BOTTOM_LEFT" : startCorner);
                     }}
                     className="w-full rounded-xl border border-[#3A2E2B] bg-[#F4EEDC] px-2 py-1 font-bold"
                   >
@@ -530,15 +534,7 @@ export function FiletExportPanel({
                     value={startCorner}
                     onChange={(e) => {
                       const corner = e.target.value as FiletStartCorner;
-                      setStartCorner(corner);
-                      setOrientation(
-                        corner === "TOP_LEFT" || corner === "TOP_RIGHT"
-                          ? "top_to_bottom"
-                          : "bottom_to_top"
-                      );
-                      setFirstRowDir(
-                        corner === "BOTTOM_RIGHT" || corner === "TOP_RIGHT" ? "rtl" : "ltr"
-                      );
+                      overrideTraversal(traversalAxis, corner);
                     }}
                     className="w-full rounded-xl border border-[#3A2E2B] bg-[#F4EEDC] px-2 py-1 font-bold"
                   >

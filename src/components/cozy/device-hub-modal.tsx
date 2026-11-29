@@ -15,6 +15,7 @@ import {
 
 interface DeviceHubModalProps {
   isOpen: boolean;
+  ownerId?: string;
   onClose: () => void;
   walletGp: number;
   vaultRemainingGp: number;
@@ -30,6 +31,7 @@ interface DeviceHubModalProps {
 
 export function DeviceHubModal({
   isOpen,
+  ownerId,
   onClose,
   walletGp,
   vaultRemainingGp,
@@ -277,7 +279,7 @@ export function DeviceHubModal({
             </div>
           </div>
         )}
-        {tab === "recovery" && <DataRecoveryCenterPanel />}
+        {tab === "recovery" && <DataRecoveryCenterPanel key={ownerId} ownerId={ownerId} />}
       </div>
     </CozyModal>
   );

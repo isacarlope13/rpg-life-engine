@@ -18,14 +18,18 @@ export interface GymRow {
   deleted_at: string | null;
   version: number;
   updated_at?: string;
+  last_action?: string | null;
 }
 
-export type GymFields = Omit<GymRow, "client_id" | "version" | "updated_at">;
+export type GymFields = Omit<GymRow, "client_id" | "version" | "updated_at" | "last_action">;
 
 export class GymStoreError extends Error {
-  constructor(message: string) {
+  readonly code?: string;
+
+  constructor(message: string, code?: string) {
     super(message);
     this.name = "GymStoreError";
+    this.code = code;
   }
 }
 
@@ -35,7 +39,7 @@ export interface GymSetStore {
   /** INSERT; devuelve duplicate:true si viola UNIQUE(user_id, client_id). Otros errores lanzan GymStoreError. */
   insert(userId: string, row: Omit<GymRow, "updated_at">): Promise<{ duplicate: boolean }>;
   /** UPDATE ... WHERE user_id AND client_id AND version = expected. Devuelve filas afectadas (0/1). */
-  updateCas(userId: string, clientId: string, expectedVersion: number, fields: GymFields, newVersion: number): Promise<number>;
+  updateCas(userId: string, clientId: string, expectedVersion: number, fields: GymFields, newVersion: number, restore?: boolean): Promise<number>;
   list(userId: string, limit: number): Promise<GymRow[]>;
 }
 
@@ -54,8 +58,8 @@ export function sanitizeGymFields(payload: Record<string, unknown>, deletedAt: s
     exercise_name: String(payload.exerciseName || "Ejercicio").slice(0, 160),
     set_number: clamp(Math.floor(Number(payload.setNumber) || 1), 1, 100),
     reps: clamp(Math.floor(Number(payload.reps) || 0), 0, 1000),
-    weight_kg: clamp(Number(payload.weightKg) || 0, 0, 1500),
-    rpe: clamp(Number(payload.rpe) || 7, 1, 10),
+    weight_kg: Number(clamp(Number(payload.weightKg) || 0, 0, 1500).toFixed(2)),
+    rpe: Number(clamp(Number(payload.rpe) || 7, 1, 10).toFixed(1)),
     completed: Boolean(payload.completed),
     deleted_at: deletedAt || null,
   };
@@ -70,7 +74,7 @@ function sameContent(row: GymRow, f: GymFields): boolean {
     Number(row.weight_kg) === Number(f.weight_kg) &&
     Number(row.rpe) === Number(f.rpe) &&
     Boolean(row.completed) === Boolean(f.completed) &&
-    Boolean(row.deleted_at) === Boolean(f.deleted_at)
+    row.deleted_at === null && f.deleted_at === null
   );
 }
 
@@ -98,18 +102,32 @@ export function gymRowToEnvelope(userId: string, row: GymRow): SyncRecordEnvelop
 export async function applyGymSyncRecords(
   store: GymSetStore,
   userId: string,
-  records: Array<SyncRecordEnvelope & { expectedVersion?: number }>
+  records: Array<SyncRecordEnvelope & { expectedVersion?: number; restore?: boolean }>
 ): Promise<GymApplyResult> {
   const out: GymApplyResult = { applied: [], replayed: [], serverVersions: {}, conflicts: [] };
 
   for (const r of records) {
-    const cid = r.clientId.slice(0, 120);
+    const cid = r.clientId;
+    if (cid.length > 120 || !r.payload || typeof r.payload !== "object" || Array.isArray(r.payload) ||
+        (r.deletedAt != null && (typeof r.deletedAt !== "string" || !Number.isFinite(Date.parse(r.deletedAt))))) {
+      out.conflicts.push({ clientId: cid, reason: "Registro de gimnasio invalido." });
+      continue;
+    }
     const fields = sanitizeGymFields(r.payload, r.deletedAt);
     const expected = r.expectedVersion;
+    const restore = r.restore === true;
+    if ((expected !== undefined && (!Number.isInteger(expected) || expected < 1 || expected >= 2147483647)) ||
+        (restore && (expected === undefined || fields.deleted_at !== null))) {
+      out.conflicts.push({ clientId: r.clientId, reason: "Versión esperada o restauración inválida." });
+      continue;
+    }
+    const action = restore ? "restore" : fields.deleted_at ? "delete" : expected === undefined ? "create" : "edit";
 
     const resolveAgainstRemote = async (reason: string) => {
       const row = await store.get(userId, cid);
-      if (row && sameContent(row, fields) && (expected === undefined || row.version >= expected + 1)) {
+      if (row && row.version === (expected ?? 0) + 1 && row.last_action === action &&
+          (action === "delete" ? new Date(row.deleted_at ?? 0).getTime() === new Date(fields.deleted_at!).getTime()
+            : action === "restore" ? row.deleted_at === null : sameContent(row, fields))) {
         out.applied.push(r.clientId); // repetición tras timeout: ya estaba aplicado con este contenido
         out.replayed.push(r.clientId);
         out.serverVersions[r.clientId] = row.version;
@@ -119,7 +137,7 @@ export async function applyGymSyncRecords(
     };
 
     if (typeof expected === "number" && expected >= 1) {
-      const n = await store.updateCas(userId, cid, expected, fields, expected + 1);
+      const n = await store.updateCas(userId, cid, expected, fields, expected + 1, restore);
       if (n === 1) {
         out.applied.push(r.clientId);
         out.serverVersions[r.clientId] = expected + 1;
@@ -141,34 +159,36 @@ export async function applyGymSyncRecords(
 
 /** Implementación Supabase del puerto (acotada por user_id; funciona con RLS o service role). */
 export function createSupabaseGymStore(db: {
+  rpc: (name: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>;
   from: (t: string) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
 }): GymSetStore {
   const T = "gym_workout_sets";
+  async function mutate(userId: string, clientId: string, expected: number | null, action: string, fields: GymFields) {
+    const { data, error } = await db.rpc("apply_gym_workout_set", {
+      p_owner: userId,
+      p_client_id: clientId,
+      p_expected: expected,
+      p_action: action,
+      p_fields: fields,
+    });
+    if (error) throw new GymStoreError(error.message, error.code);
+    return Number(data);
+  }
   return {
     async get(userId, clientId) {
       const { data, error } = await db.from(T).select("*").eq("user_id", userId).eq("client_id", clientId).maybeSingle();
-      if (error) throw new GymStoreError(error.message);
+      if (error) throw new GymStoreError(error.message, error.code);
       return (data as GymRow | null) ?? null;
     },
     async insert(userId, row) {
-      const { error } = await db.from(T).insert({ user_id: userId, ...row });
-      if (error) {
-        if (error.code === "23505") return { duplicate: true };
-        throw new GymStoreError(error.message);
-      }
-      return { duplicate: false };
+      return { duplicate: await mutate(userId, row.client_id, null, row.deleted_at ? "delete" : "create", row) === 0 };
     },
-    async updateCas(userId, clientId, expectedVersion, fields, newVersion) {
-      const { data, error } = await db
-        .from(T).update({ ...fields, version: newVersion })
-        .eq("user_id", userId).eq("client_id", clientId).eq("version", expectedVersion)
-        .select("client_id");
-      if (error) throw new GymStoreError(error.message);
-      return Array.isArray(data) ? data.length : 0;
+    async updateCas(userId, clientId, expectedVersion, fields, _newVersion, restore) {
+      return mutate(userId, clientId, expectedVersion, restore ? "restore" : fields.deleted_at ? "delete" : "edit", fields);
     },
     async list(userId, limit) {
       const { data, error } = await db.from(T).select("*").eq("user_id", userId).order("updated_at", { ascending: false }).limit(limit);
-      if (error) throw new GymStoreError(error.message);
+      if (error) throw new GymStoreError(error.message, error.code);
       return (data as GymRow[]) ?? [];
     },
   };

@@ -205,7 +205,7 @@ export async function POST(req: Request) {
       const result = await applyGymSyncRecords(
         createSupabaseGymStore(db),
         userId,
-        cleanRecords as Array<SyncRecordEnvelope & { expectedVersion?: number }>
+        cleanRecords as Array<SyncRecordEnvelope & { expectedVersion?: number; restore?: boolean }>
       );
       return NextResponse.json({
         success: true,
@@ -219,16 +219,19 @@ export async function POST(req: Request) {
       });
     } catch (e) {
       if (e instanceof GymStoreError) {
+        const migrationPending = ["PGRST202", "42P01", "42883"].includes(e.code ?? "");
         // Sin confirmación: el cliente NO debe marcar nada como guardado en la nube.
         return NextResponse.json({
           success: true,
           synced: false,
-          migrationPending: true,
+          migrationPending,
           status: "PENDIENTE_DE_SINCRONIZAR",
           appliedClientIds: [],
           conflicts: [],
-          notice: "Migración SQL de gym_workout_sets pendiente de aprobación/ejecución en Supabase.",
-        });
+          notice: migrationPending
+            ? "Falta aplicar la migración SQL de Gimnasio en Supabase."
+            : "No se pudo confirmar la escritura de Gimnasio en Supabase.",
+        }, { status: migrationPending ? 200 : 503 });
       }
       throw e;
     }

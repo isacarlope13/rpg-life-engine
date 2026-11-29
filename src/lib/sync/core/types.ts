@@ -66,6 +66,7 @@ export type SyncTransport = (domain: SyncEntityDomain, ops: SyncOperation[]) => 
 export interface EntityAdapter {
   domain: SyncEntityDomain;
   maxBatch: number;
+  serverConfirmsReplays?: boolean;
   /** Devuelve un mensaje de error o null si el payload es válido. */
   validate(record: SyncRecordEnvelope): string | null;
 }

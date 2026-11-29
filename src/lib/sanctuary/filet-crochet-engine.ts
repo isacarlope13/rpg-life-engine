@@ -307,6 +307,7 @@ export interface FiletPatternCompositionSpec {
 
 export interface FiletPatternVersion {
   version: number;
+  traversal?: FiletTraversalConfig;
   width: number;
   height: number;
   matrix: BinaryMatrix;
@@ -998,6 +999,7 @@ export function createVersionedPattern(params: {
   note?: string;
   composition?: FiletPatternCompositionSpec;
   nowIso?: string;
+  traversal?: FiletTraversalConfig;
 }): FiletVersionedPattern {
   const title = params.title.trim().slice(0, 120);
   if (!title) throw new Error("El título del patrón versionado es obligatorio.");
@@ -1015,6 +1017,7 @@ export function createVersionedPattern(params: {
     versions: [
       {
         version: 1,
+        ...(params.traversal && { traversal: { ...params.traversal } }),
         width: check.width,
         height: check.height,
         matrix: cloneBinaryMatrix(params.matrix),
@@ -1032,7 +1035,8 @@ export function appendPatternVersion(
   pattern: FiletVersionedPattern,
   nextMatrix: BinaryMatrix,
   note = "",
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  traversal = pattern.versions.find((version) => version.version === pattern.currentVersion)?.traversal
 ): FiletVersionedPattern {
   const check = validateBinaryMatrix(nextMatrix, {
     maxWidth: FILET_MAX_PATTERN_DIM,
@@ -1047,6 +1051,7 @@ export function appendPatternVersion(
       ...pattern.versions.map((v) => ({ ...v, matrix: cloneBinaryMatrix(v.matrix) })),
       {
         version: nextVersion,
+        ...(traversal && { traversal: { ...traversal } }),
         width: check.width,
         height: check.height,
         matrix: cloneBinaryMatrix(nextMatrix),

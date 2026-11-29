@@ -1071,6 +1071,7 @@ export function CozyRpgDashboard() {
 
       {/* CENTRO DE DISPOSITIVOS: OAKHAVEN INK, WRIST/ATAJOS Y PORTABILIDAD */}
       <DeviceHubModal
+        ownerId={state?.user?.id}
         isOpen={isDeviceHubOpen}
         onClose={() => setIsDeviceHubOpen(false)}
         walletGp={walletGp}

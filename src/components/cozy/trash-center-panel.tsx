@@ -18,7 +18,7 @@ export interface TrashCenterPanelProps {
   items: LifecycleRecord[];
   syncStatusLabel: string;
   onRestore: (item: LifecycleRecord) => Promise<void> | void;
-  onPurge: (item: LifecycleRecord, confirmationId: string) => Promise<void> | void;
+  onPurge?: (item: LifecycleRecord, confirmationId: string) => Promise<void> | void;
 }
 
 export function TrashCenterPanel({
@@ -45,7 +45,7 @@ export function TrashCenterPanel({
   );
 
   const handleConfirmPurge = async () => {
-    if (!confirmTarget) return;
+    if (!confirmTarget || !onPurge) return;
     setErrorMsg(null);
     try {
       await onPurge(confirmTarget, confirmInput.trim());
@@ -62,7 +62,7 @@ export function TrashCenterPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-black text-[#3A2E2B]">
             <Trash2 className="h-4 w-4" />
-            <span>Papelera Global (Trash Center)</span>
+            <span>Papelera</span>
           </div>
           <span className="rounded-full border border-[#3A2E2B]/30 bg-[#F5EFE6] px-2.5 py-0.5 text-[11px] font-black text-[#3A2E2B]">
             Sincronización: {syncStatusLabel}
@@ -70,7 +70,7 @@ export function TrashCenterPanel({
         </div>
         <p className="text-xs text-[#5C4B3B]">
           Los elementos eliminados no caducan automáticamente y ningún agente IA puede vaciarlos.
-          La eliminación definitiva crea un tombstone permanente y requiere confirmación explícita.
+
         </p>
 
         <div className="flex flex-wrap gap-2 pt-1">
@@ -135,13 +135,20 @@ export function TrashCenterPanel({
                   {policy.allowRestore && (
                     <button
                       type="button"
-                      onClick={() => onRestore(it)}
+                      onClick={async () => {
+                        setErrorMsg(null);
+                        try {
+                          await onRestore(it);
+                        } catch (error) {
+                          setErrorMsg(error instanceof Error ? error.message : "No se pudo restaurar.");
+                        }
+                      }}
                       className="inline-flex items-center gap-1 rounded-xl border-2 border-[#3A2E2B] bg-emerald-100 px-3 py-1.5 text-xs font-black text-emerald-950 cursor-pointer"
                     >
                       <RotateCcw className="h-3.5 w-3.5" /> Restaurar
                     </button>
                   )}
-                  {policy.allowPurge && (
+                  {onPurge && policy.allowPurge && (
                     <button
                       type="button"
                       onClick={() => { setConfirmTarget(it); setConfirmInput(""); setErrorMsg(null); }}

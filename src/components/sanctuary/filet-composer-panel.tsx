@@ -64,6 +64,7 @@ import {
   type FiletRowDirection,
   type FiletStartCorner,
   type FiletStudioWorkspace,
+  resolveTraversalConfig,
   type FiletTraversalAxis,
   type FiletTraversalConfig,
   type FiletVerticalAlignment,
@@ -162,8 +163,14 @@ export function FiletComposerPanel({
 
   // Motor técnico (Bloque 3 — Orientación definitiva Fase 6: COLUMN + BOTTOM_LEFT)
   const [meshSize, setMeshSize] = useState<FiletMeshSize>(3);
-  const [traversalAxis, setTraversalAxis] = useState<FiletTraversalAxis>("COLUMN");
-  const [startCorner, setStartCorner] = useState<FiletStartCorner>("BOTTOM_LEFT");
+  const initialPattern = workspace.patterns[0];
+  const initialVersion = initialPattern?.versions.find((version) => version.version === initialPattern.currentVersion);
+  const [traversalAxis, setTraversalAxis] = useState<FiletTraversalAxis>(
+    () => initialVersion ? resolveTraversalConfig(initialVersion.traversal).traversalAxis : "COLUMN"
+  );
+  const [startCorner, setStartCorner] = useState<FiletStartCorner>(
+    () => initialVersion ? resolveTraversalConfig(initialVersion.traversal).startCorner : "BOTTOM_LEFT"
+  );
   const [firstRowDirection, setFirstRowDirection] = useState<FiletRowDirection>("ltr");
   const [showTechnicalPanel, setShowTechnicalPanel] = useState<boolean>(true);
   const [notice, setNotice] = useState<{ type: "success" | "warning" | "error"; message: string } | null>(
@@ -555,7 +562,8 @@ export function FiletComposerPanel({
           existing,
           rendered.matrix,
           versionNote.trim() || `Versión ${existing.currentVersion + 1}`,
-          nowIso
+          nowIso,
+          traversalConfig
         ),
         composerSnapshot: cloneComposerSnapshot(snapshot),
       };
@@ -577,6 +585,7 @@ export function FiletComposerPanel({
             alignment: alignment === "distribute" ? "center" : alignment,
           },
           nowIso,
+          traversal: traversalConfig,
         }),
         composerSnapshot: cloneComposerSnapshot(snapshot),
       };
@@ -1417,7 +1426,16 @@ export function FiletComposerPanel({
               <select
                 aria-label="Seleccionar patrón versionado"
                 value={selectedPatternId}
-                onChange={(e) => setSelectedPatternId(e.target.value)}
+                onChange={(e) => {
+                  const pattern = workspace.patterns.find((entry) => entry.id === e.target.value);
+                  const version = pattern?.versions.find((entry) => entry.version === pattern.currentVersion);
+                  setSelectedPatternId(e.target.value);
+                  if (version) {
+                    const traversal = resolveTraversalConfig(version.traversal);
+                    setTraversalAxis(traversal.traversalAxis);
+                    setStartCorner(traversal.startCorner);
+                  }
+                }}
                 className="rounded-lg border border-[#3A2E2B] bg-[#F4EEDC] px-2 py-1 text-[11px] font-bold text-[#3A2E2B]"
               >
                 <option value="">+ Crear nuevo patrón versionado</option>
@@ -1449,6 +1467,7 @@ export function FiletComposerPanel({
                         type="button"
                         data-testid={`create-project-from-v${ver.version}`}
                         onClick={() => {
+                          const savedTraversal = resolveTraversalConfig(ver.traversal);
                           const snapshot = buildLinkedFiletPatternSnapshot({
                             patternId: selectedPattern.id,
                             patternName: selectedPattern.title,
@@ -1456,10 +1475,10 @@ export function FiletComposerPanel({
                             convention: createFiletTechnicalConvention(
                               meshSize,
                               firstRowDirection,
-                              traversalConfig
+                              savedTraversal
                             ),
                             orientation: "bottom_to_top",
-                            traversal: traversalConfig,
+                            traversal: savedTraversal,
                           });
                           void onCreateProjectFromPattern({
                             name: `${selectedPattern.title} (v${ver.version})`,

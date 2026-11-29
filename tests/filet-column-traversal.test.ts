@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  appendPatternVersion,
   auditFiletTechnicalPlan,
+  createVersionedPattern,
+  resolveTraversalConfig,
   cloneBinaryMatrix,
   compileFiletTechnicalPattern,
   createDefaultColumnFiletConvention,
@@ -36,6 +39,7 @@ import {
   serializeFiletProjectArchive,
   validateAndParseProjectArchive,
 } from "../src/lib/sanctuary/filet-project-archive.ts";
+import { isValidFiletWorkspace } from "../src/lib/sanctuary/filet-crochet-store.ts";
 import type { KnittingProject } from "../src/types/rpg.ts";
 
 // Matriz asimétrica con letra "F" y letra "L" legibles de izquierda a derecha (7 filas × 9 columnas)
@@ -372,4 +376,19 @@ test("FASE 6 — 5. Persistencia multidispositivo y retrocompatibilidad estricta
   assert.equal(legacyPlan.traversal.traversalAxis, "ROW");
   assert.equal(legacyPlan.totalPasses, 3);
   assert.equal(legacyPlan.cellsPerPass, 4);
+});
+
+test("workspace round trip preserves immutable traversal and legacy ROW", () => {
+  const matrix = matrixFromPatternStrings(["101", "010"]);
+  const legacy = createVersionedPattern({ title: "Legacy", matrix });
+  const column = appendPatternVersion(legacy, matrix, "Column", undefined, DEFAULT_NEW_PATTERN_TRAVERSAL);
+  const workspace: unknown = JSON.parse(JSON.stringify({
+    schemaVersion: 1, updatedAt: column.updatedAt, collections: [], patterns: [column],
+  }));
+  assert.ok(isValidFiletWorkspace(workspace));
+  const [previous, latest] = workspace.patterns[0].versions;
+  assert.deepEqual(latest.matrix, matrix);
+  assert.equal(latest.version, 2);
+  assert.deepEqual(latest.traversal, DEFAULT_NEW_PATTERN_TRAVERSAL);
+  assert.equal(resolveTraversalConfig(previous.traversal).traversalAxis, "ROW");
 });
