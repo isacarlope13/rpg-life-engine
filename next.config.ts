@@ -4,6 +4,8 @@ const nextConfig: NextConfig = {
   output: "standalone",
   reactStrictMode: true,
   poweredByHeader: false,
+  // ESLint se ejecuta en paso dedicado de CI (ci-quality.yml) para separar deuda histórica de regresiones sin desactivar reglas.
+  eslint: { ignoreDuringBuilds: true },
   async headers() {
     return [
       {
