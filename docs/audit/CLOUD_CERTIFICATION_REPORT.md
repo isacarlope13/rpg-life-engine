@@ -1,21 +1,22 @@
-# Estado de certificación Cloud de OakHaven
+# OakHaven Cloud QA — estado del candidato
 
-Ciclo del 29 de noviembre de 2026. Rama de integración `integration/cloud-pilot-validation`, base local `430cb9e`. Proyecto autorizado de staging `tklsdqfuzbyyaxqezlab`.
+Ciclo del 29 de noviembre de 2026. Rama publicada `integration/cloud-pilot-validation`. Base de `main` `f4ccc0e`. [PR borrador para CI](https://github.com/isacarlope13/rpg-life-engine/pull/16).
 
-| Área | Evidencia local | Pendiente en QA |
+| Área | Entregado o verificado localmente | Pendiente |
 | --- | --- | --- |
-| Gimnasio | CAS por propietario, serie y versión, escritura vía RPC, reintento inmediato, bajas y restauración explícita, aislamiento RLS en PGlite. Pruebas de recarga de la cola y restauración desde un controlador limpio. | Aplicar SQL, comprobar permisos efectivos de PostgREST y ejecutar concurrencia y E2E en staging. |
-| Filet | Recorrido en columnas serpenteante desde abajo a la izquierda, conservación de ROW histórico, persistencia de la orientación por versión, regresiones de progreso y exportación PDF. El compositor y exportador leen la orientación guardada. | Escritura y recuperación remotas, progreso guiado, descarga de PDF y sincronización offline desde la interfaz. |
-| Papelera y sincronización | La interfaz de Gimnasio muestra sus bajas confirmadas e invoca restauración mediante la cola de Sync Core. El Centro de Sincronización muestra el estado de la cola del piloto y los módulos locales o pendientes. | Validación visual y remota. La vista de bajas usa la ventana de 100 registros devuelta por el piloto. Los demás módulos necesitan integración real. |
-| Recuperación histórica | Revisión de varios respaldos en memoria, descifrado AES-GCM, integridad SHA-256, discrepancias de propietario declarado, duplicados, conflictos e informe descargable. Compara con las bajas de Gimnasio que devuelve la consulta cuando está disponible. | Los respaldos históricos sin propietario explícito quedan pendientes de validación. Faltan inventario completo de tombstones y verificación de relaciones y datos financieros. |
-| Proyectos y Biblioteca | Pasan las pruebas de los adaptadores existentes y del ciclo de vida. | Integrar persistencia y pantallas reales después de certificar Gimnasio. |
+| Gimnasio | RPC con CAS, bajas y restauración explícita, reintento inmediato y RLS en PGlite. Parche incremental probado dos veces sobre el esquema del piloto. | Inventario y aplicación del delta en Supabase QA, E2E y permisos efectivos de PostgREST. |
+| Filet | Regresiones locales de COLUMN serpenteante desde abajo a la izquierda, ROW histórico, orientación por versión, progreso y PDF. | E2E QA de datos persistidos y verificación de progreso, PDF y cola offline desde las pantallas. |
+| Papelera y Sync Center | Páginas remotas de 50 bajas por propietario, búsqueda remota, orden por fecha, filtro de módulo, restauración y referencia a sesión cuando existe. Sync Center usa la cola de Gimnasio. | Verificación en Supabase y cobertura de otras entidades. |
+| Recuperación | Dry-run con descifrado, SHA-256, propietario declarado, duplicados, conflictos, lectura paginada de bajas Gym, referencias en respaldos y forma de cuentas COP. | Titularidad de respaldos sin marca, referencias fuera del respaldo, bajas de otras entidades y conciliación con la fuente financiera. |
+| Proyectos y Biblioteca | Se preservaron los adaptadores existentes. | Conectar las interfaces y persistencia tras certificar Gimnasio. |
 
-## Dependencias y reversión
+## Evidencia
 
-- El SQL de Gimnasio debe preceder a la habilitación de sus escrituras. Los reintentos de una versión ya superada quedan en conflicto y requieren revisión. El [runbook SQL](QA_MANUAL_SQL_RUNBOOK.md) contiene la comprobación de permisos y la pausa mediante el kill-switch.
-- Filet necesita las migraciones de progreso y workspace, y la clave QA de servidor para la escritura de workspace. Las versiones históricas del compositor sin metadatos de recorrido se interpretan como ROW. El [arranque aislado](QA_ACCOUNT_SETUP.md) conserva la configuración de producción.
-- Recovery Center conserva el flujo de exportación, descifra localmente durante la revisión y deja la aprobación de una futura importación en manos del propietario.
+- 504/504 pruebas en 43 suites y 16/16 pruebas SQL de sesiones. Gimnasio tiene 21 pruebas entre sus suites específicas de integración y SQL. TypeScript sin errores. ESLint con 0 errores y 505 advertencias.
+- Build standalone local con 37/37 páginas, con las conexiones Supabase desactivadas.
+- `npm run qa:certify` generó un informe `blocked` por ausencia de `.env.qa`. Los usuarios existentes se reutilizan. Todavía no hay evidencia remota de frontend, backend, RLS o E2E.
+- El PR borrador activó [Quality CI](https://github.com/isacarlope13/rpg-life-engine/actions/runs/46230659290) y [Filet Validation](https://github.com/isacarlope13/rpg-life-engine/actions/runs/46230659269) para el commit de código `0f7b89b`.
 
-## Estado de entrega
+## Reanudación y reversión
 
-El E2E remoto está bloqueado hasta disponer de `.env.qa`, esquema QA y dos cuentas temporales. La prueba automatizada preparada usa contextos Chromium independientes. Falta certificación física en dispositivos. Mantener el conjunto en la rama de integración hasta completar los criterios remotos, el cierre de Proyectos y Biblioteca y la cobertura de los centros.
+Ejecuta el [inventario y delta QA](QA_MANUAL_SQL_RUNBOOK.md) y prepara [la certificación](QA_ACCOUNT_SETUP.md). El SQL conserva las filas existentes. Para detener las escrituras del piloto, fija `OAKHAVEN_SYNC_ENABLED=false`. Mantén en borrador las funciones pendientes de certificación.
