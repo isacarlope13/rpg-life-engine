@@ -47,16 +47,26 @@ export function DataRecoveryCenterPanel({ ownerId }: { ownerId?: string }) {
       }
       if (accepted.length && ownerId) {
         try {
-          const response = await fetch("/api/sync?domain=gym_sets", { cache: "no-store" });
-          const data = await response.json();
-          if (response.ok && data.synced === true && Array.isArray(data.records)) {
-            setGymChecked(true);
-            setTombstones(data.records.flatMap((record: { ownerId?: string; clientId: string; deletedAt?: string }) =>
-              record.ownerId === ownerId && record.deletedAt
-                ? [{ clientId: record.clientId, state: "DELETED" as const, deletedAt: record.deletedAt, purgedAt: null, moduleId: "gym" }]
-                : []
-            ));
-          }
+          const tombstones: Tombstone[] = [];
+          const seen = new Set<string>();
+          let cursor: string | null = null;
+          do {
+            const params = new URLSearchParams({ domain: "gym_sets", view: "trash" });
+            if (cursor) params.set("cursor", cursor);
+            const response = await fetch("/api/sync?" + params, { cache: "no-store" });
+            const data = await response.json();
+            if (!response.ok || data.synced !== true || !Array.isArray(data.records)) throw new Error("Papelera no disponible.");
+            for (const record of data.records) {
+              if (record.ownerId === ownerId && record.deletedAt) {
+                tombstones.push({ clientId: record.clientId, state: "DELETED", deletedAt: record.deletedAt, purgedAt: null, moduleId: "gym" });
+              }
+            }
+            cursor = data.nextCursor;
+            if (cursor && seen.has(cursor)) throw new Error("Cursor de papelera repetido.");
+            if (cursor) seen.add(cursor);
+          } while (cursor);
+          setGymChecked(true);
+          setTombstones(tombstones);
         } catch {
           // A failed remote read leaves the review explicitly incomplete.
         }
@@ -75,8 +85,8 @@ export function DataRecoveryCenterPanel({ ownerId }: { ownerId?: string }) {
       ...report,
       unverifiedOwnership: unverified,
       validationErrors: errors,
-      gymRemoteSampleChecked: gymChecked,
-      requiresDependencyAndFinancialReview: true,
+      gymRemoteTombstonesChecked: gymChecked,
+      requiresExternalDependencyAndFinancialReview: true,
     };
     const blob = new Blob([JSON.stringify(content, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -113,8 +123,11 @@ export function DataRecoveryCenterPanel({ ownerId }: { ownerId?: string }) {
             <p>{report.uniqueReadyToImport.length} registros sin conflicto entre los respaldos,
               {" "}{report.exactDuplicatesCollapsed} duplicados exactos y
               {" "}{report.blockedByTombstone.length} registros bloqueados por bajas.</p>
-            <p>{gymChecked ? "Comparacion con las bajas de Gimnasio visibles en la consulta remota." : "Comparacion remota de bajas pendiente."}
-              {" "}Pendiente validar dependencias y movimientos financieros.</p>
+            <p>{gymChecked ? "Comparacion con las bajas remotas de Gimnasio." : "Comparacion remota de bajas pendiente."}
+              </p>
+            <p>{report.dependencyChecks.filter((check) => !check.presentInBackup).length} referencias sin coincidencia en los respaldos.
+              {" "}{report.financialChecks.filter((check) => !check.validCopBalance || !check.validAccountType).length}
+              {" "}cuentas con saldo COP o tipo de cuenta por revisar. Pendiente contrastar con las fuentes originales.</p>
             {report.conflictsRequiringDecision.length > 0 && (
               <ul className="max-h-40 overflow-y-auto">
                 {report.conflictsRequiringDecision.map((conflict) => (

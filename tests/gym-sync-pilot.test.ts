@@ -449,6 +449,31 @@ describe("Piloto Gimnasio (integración local: Sync Core + IndexedDB + PGlite RL
     assert.equal((await createPgliteGymStore().get(OWNER_A, "del-1"))?.deleted_at, null);
   });
 
+  test("loads successive trash pages and caches only confirmed owner tombstones", async () => {
+    const requested: URL[] = [];
+    const record = { clientId: "trash-1", ownerId: OWNER_A, domain: "gym_sets",
+      version: 3, updatedAt: "2026-11-29", deletedAt: "2026-11-29",
+      payload: { exerciseName: "Fondos" } };
+    const ctrl = new GymSyncController({
+      ownerId: OWNER_A,
+      store: new MemorySyncStore(),
+      fetchFn: async (path) => {
+        const url = new URL(path, "http://127.0.0.1");
+        requested.push(url);
+        const cursor = url.searchParams.get("cursor");
+        return { ok: true, status: 200, json: async () => cursor
+          ? { synced: true, records: [{ ...record, clientId: "trash-2" }, { ...record, ownerId: OWNER_B, clientId: "other" }], nextCursor: null }
+          : { synced: true, records: [record], nextCursor: "next-page" } };
+      },
+    });
+    const first = await ctrl.loadTrashPage({ query: "Fondos", sort: "oldest" });
+    const second = await ctrl.loadTrashPage({ query: "Fondos", sort: "oldest", cursor: first.nextCursor ?? undefined });
+    assert.equal(requested[0].searchParams.get("q"), "Fondos");
+    assert.equal(requested[1].searchParams.get("cursor"), "next-page");
+    assert.deepEqual(second.records.map(({ clientId }) => clientId), ["trash-2"]);
+    assert.deepEqual((await ctrl.getSnapshot()).deletedSets?.map(({ clientId }) => clientId), ["trash-1", "trash-2"]);
+  });
+
   test("15. Regresión de métricas de Gimnasio, XP y GP intactos", () => {
     const metrics = calculateWorkoutMetrics([
       { id: "1", exerciseName: "Sentadilla", setNumber: 1, reps: 10, weightKg: 20, rpe: 8, completed: true },

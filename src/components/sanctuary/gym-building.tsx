@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { SyncCenterPanel } from "@/components/cozy/sync-center-panel";
-import { TrashCenterPanel } from "@/components/cozy/trash-center-panel";
+import { GymTrashCenter } from "@/components/sanctuary/gym-trash-center";
 import {
   Dumbbell,
   Clock,
@@ -706,7 +706,6 @@ export function GymBuilding({
                   <CozyButton type="button" size="sm" variant="wood" onClick={() => setGymCenter(gymCenter === "sync" ? null : "sync")}>Centro de sincronizacion</CozyButton>
                   <CozyButton type="button" size="sm" variant="wood" onClick={() => {
                     setGymCenter(gymCenter === "trash" ? null : "trash");
-                    if (gymCenter !== "trash") void syncControllerRef.current?.hydrateFromCloud().then(applySyncSnapshot);
                   }}>Papelera de Gimnasio</CozyButton>
                 </div>
                 {gymCenter === "sync" && syncSnapshot.queueSummary && (
@@ -719,29 +718,12 @@ export function GymBuilding({
                     onRetryFailed={handleManualSync}
                     onOpenTrashCenter={() => {
                       setGymCenter("trash");
-                      void syncControllerRef.current?.hydrateFromCloud().then(applySyncSnapshot);
                     }}
                   />
                 )}
-                {gymCenter === "trash" && (
-                  <TrashCenterPanel
-                    items={(syncSnapshot.deletedSets ?? []).map((record) => ({
-                      ...record,
-                      kind: "gym_sets",
-                      title: String(record.payload.exerciseName),
-                      state: "DELETED",
-                      lastAction: "DELETE",
-                      deletedAt: record.deletedAt ?? null,
-                      archivedAt: null,
-                      purgedAt: null,
-                    }))}
-                    syncStatusLabel={syncSnapshot.label}
-                    onRestore={async (item) => {
-                      const controller = syncControllerRef.current;
-                      if (!controller) throw new Error("Gimnasio aun no esta listo.");
-                      applySyncSnapshot(await controller.restoreSet(item.clientId));
-                    }}
-                  />
+                {gymCenter === "trash" && syncControllerRef.current && ownerId && (
+                  <GymTrashCenter key={ownerId} controller={syncControllerRef.current}
+                    snapshot={syncSnapshot} onSnapshot={applySyncSnapshot} />
                 )}
 
                 {syncSnapshot.lastError && (

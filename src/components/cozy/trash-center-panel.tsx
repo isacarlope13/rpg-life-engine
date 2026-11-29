@@ -17,6 +17,7 @@ import {
 export interface TrashCenterPanelProps {
   items: LifecycleRecord[];
   syncStatusLabel: string;
+  remoteSearch?: { query: string; sort: "newest" | "oldest"; onQuery: (query: string) => void; onSort: (sort: "newest" | "oldest") => void };
   onRestore: (item: LifecycleRecord) => Promise<void> | void;
   onPurge?: (item: LifecycleRecord, confirmationId: string) => Promise<void> | void;
 }
@@ -24,10 +25,12 @@ export interface TrashCenterPanelProps {
 export function TrashCenterPanel({
   items,
   syncStatusLabel,
+  remoteSearch,
   onRestore,
   onPurge,
 }: TrashCenterPanelProps) {
-  const [query, setQuery] = useState("");
+  const [localQuery, setQuery] = useState("");
+  const query = remoteSearch?.query ?? localQuery;
   const [moduleFilter, setModuleFilter] = useState<LifecycleEntityKind | "ALL">("ALL");
   const [confirmTarget, setConfirmTarget] = useState<LifecycleRecord | null>(null);
   const [confirmInput, setConfirmInput] = useState("");
@@ -38,10 +41,10 @@ export function TrashCenterPanel({
       items.filter((it) => {
         if (it.state !== "DELETED") return false;
         if (moduleFilter !== "ALL" && it.kind !== moduleFilter) return false;
-        if (query.trim() && !it.title.toLowerCase().includes(query.trim().toLowerCase())) return false;
+        if (!remoteSearch && query.trim() && !it.title.toLowerCase().includes(query.trim().toLowerCase())) return false;
         return true;
       }),
-    [items, moduleFilter, query]
+    [items, moduleFilter, query, remoteSearch]
   );
 
   const handleConfirmPurge = async () => {
@@ -79,11 +82,19 @@ export function TrashCenterPanel({
             <input
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => (remoteSearch?.onQuery ?? setQuery)(e.target.value)}
               placeholder="Buscar en papelera..."
               className="w-full rounded-xl border-2 border-[#3A2E2B]/40 bg-white pl-8 pr-3 py-1.5 text-xs font-bold text-[#3A2E2B]"
             />
           </label>
+          {remoteSearch && (
+            <select aria-label="Orden de bajas" value={remoteSearch.sort}
+              onChange={(e) => remoteSearch.onSort(e.target.value === "oldest" ? "oldest" : "newest")}
+              className="rounded-xl border-2 border-[#3A2E2B]/40 bg-white px-3 py-1.5 text-xs">
+              <option value="newest">Mas recientes</option>
+              <option value="oldest">Mas antiguas</option>
+            </select>
+          )}
           <select
             aria-label="Filtrar por módulo"
             value={moduleFilter}

@@ -471,6 +471,23 @@ export class GymSyncController {
     return this.getSnapshot();
   }
 
+  async loadTrashPage(options: { cursor?: string; query: string; sort: "newest" | "oldest"; signal?: AbortSignal }) {
+    const params = new URLSearchParams({ domain: "gym_sets", view: "trash", q: options.query, sort: options.sort });
+    if (options.cursor) params.set("cursor", options.cursor);
+    const response = await this.fetchFn("/api/sync?" + params, {
+      credentials: "include", signal: options.signal, headers: { [OFFLINE_OWNER_HEADER]: this.ownerId },
+    });
+    const page = await response.json() as { synced?: boolean; records?: SyncRecordEnvelope[]; nextCursor?: string | null };
+    if (!response.ok || !page.synced || !Array.isArray(page.records)) {
+      throw new Error("No se pudo consultar la papelera en la nube.");
+    }
+    const pending = new Set((await this.queue.load()).map((entry) => entry.record.clientId));
+    const records = page.records.filter((record) => record.ownerId === this.ownerId &&
+      record.deletedAt && !pending.has(record.clientId) && !isDemoSyncRecord(record));
+    for (const record of records) this.records.set(record.clientId, { envelope: record, serverVersion: record.version });
+    return { records, nextCursor: page.nextCursor ?? null };
+  }
+
   async restoreSet(clientId: string): Promise<GymSyncSnapshot> {
     const ops = await this.applyPendingOpsToView();
     const current = this.records.get(clientId);

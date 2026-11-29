@@ -40,12 +40,25 @@ export async function readHistoricalBackupForReview(raw: string, passphrase: str
     }
     const records = Array.isArray(entry.payload) ? entry.payload : [entry.payload];
     for (const record of records) {
-      const owner = record && typeof record === "object"
-        ? (record as Record<string, unknown>).ownerId ?? (record as Record<string, unknown>).user_id
-        : undefined;
-      if (!ownerId || typeof owner !== "string") unknownOwner = true;
-      else if (owner !== ownerId) throw new Error("El respaldo contiene registros asociados a otra cuenta.");
+      if (!ownerId || !record || typeof record !== "object") {
+        unknownOwner = true;
+        continue;
+      }
+      const root = record as Record<string, unknown>;
+      if (root.ownerId !== ownerId && root.user_id !== ownerId) unknownOwner = true;
       else matchedOwner = true;
+
+      const stack: unknown[] = [root];
+      while (stack.length) {
+        const node = stack.pop();
+        if (!node || typeof node !== "object") continue;
+        for (const [key, value] of Object.entries(node)) {
+          if ((key === "ownerId" || key === "user_id") && typeof value === "string" && value !== ownerId) {
+            throw new Error("El respaldo contiene registros asociados a otra cuenta.");
+          }
+          if (value && typeof value === "object") stack.push(value);
+        }
+      }
     }
   }
 
@@ -92,6 +105,8 @@ export interface HistoricalReconciliationDryRunReport {
   uniqueReadyToImport: NormalizedHistoricalItem[];
   exactDuplicatesCollapsed: number;
   conflictsRequiringDecision: HistoricalDryRunConflict[];
+  dependencyChecks: Array<{ clientId: string; moduleId: string; reference: string; presentInBackup: boolean }>;
+  financialChecks: Array<{ clientId: string; validCopBalance: boolean; validAccountType: boolean }>;
   blockedByTombstone: Array<{ clientId: string; moduleId: string; tombstoneState: "DELETED" | "PURGED" }>;
 }
 
@@ -192,6 +207,21 @@ export function previewHistoricalBackupReconciliation(params: {
     }
   }
 
+  const knownIds = new Set(uniqueReadyToImport.map((item) => item.clientId));
+  const dependencyChecks = uniqueReadyToImport.flatMap((item) => {
+    const references = [item.payload.projectId, item.payload.project_id, item.payload.linkedProjectId,
+      item.payload.sessionId, item.payload.session_id].filter((value): value is string => typeof value === "string" && value.length > 0);
+    return [...new Set(references)].map((reference) => ({
+      clientId: item.clientId, moduleId: item.moduleId, reference,
+      presentInBackup: reference !== item.clientId && knownIds.has(reference),
+    }));
+  });
+  const financialChecks = uniqueReadyToImport.filter((item) => item.moduleId === "finance_accounts").map((item) => ({
+    clientId: item.clientId,
+    validCopBalance: typeof item.payload.balanceCop === "number" && Number.isFinite(item.payload.balanceCop),
+    validAccountType: ["checking", "savings", "cash", "credit"].includes(String(item.payload.type)),
+  }));
+
   return {
     dryRun: true,
     approvalRequired: true,
@@ -201,5 +231,7 @@ export function previewHistoricalBackupReconciliation(params: {
     exactDuplicatesCollapsed,
     conflictsRequiringDecision,
     blockedByTombstone,
+    dependencyChecks,
+    financialChecks,
   };
 }

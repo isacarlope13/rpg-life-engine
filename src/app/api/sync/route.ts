@@ -58,6 +58,39 @@ export async function GET(req: Request) {
     );
   }
 
+  if (domain === "gym_sets" && url.searchParams.get("view") === "trash") {
+    const key = url.searchParams.get("cursor");
+    const [date, id, extra] = key?.split("|") ?? [];
+    if (key && (extra !== undefined ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(date ?? "") ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id ?? ""))) {
+      return NextResponse.json({ error: "Cursor de papelera invalido." }, { status: 400 });
+    }
+    if (mode !== "supabase" || !db) {
+      return NextResponse.json({ synced: false, records: [], nextCursor: null });
+    }
+    const ascending = url.searchParams.get("sort") === "oldest";
+    const search = (url.searchParams.get("q") ?? "").trim().slice(0, 160);
+    const size = 50;
+    let query = db.from("gym_workout_sets").select("*").eq("user_id", userId)
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending }).order("id", { ascending }).limit(size + 1);
+    if (key) {
+      const comparison = ascending ? "gt" : "lt";
+      query = query.or(`deleted_at.${comparison}.${date},and(deleted_at.eq.${date},id.${comparison}.${id})`);
+    }
+    if (search) query = query.ilike("exercise_name", `%${search.replace(/[\\%_]/g, "\\$&")}%`);
+    const { data, error } = await query;
+    if (error || !data) return NextResponse.json({ error: "Papelera remota no disponible." }, { status: 503 });
+    const page = data.slice(0, size);
+    const last = page.at(-1);
+    return NextResponse.json({
+      synced: true,
+      records: page.map((row) => gymRowToEnvelope(userId, row)),
+      nextCursor: data.length > size && last ? `${last.deleted_at}|${last.id}` : null,
+    }, { headers: { "cache-control": "private, no-store" } });
+  }
+
   if (mode !== "supabase" || !db) {
     return NextResponse.json({
       success: true,
