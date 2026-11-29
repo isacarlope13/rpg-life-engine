@@ -781,6 +781,7 @@ export function CozyRpgDashboard() {
 
               {activeBuildingModal === "gimnasio" && (
                 <GymBuilding
+                  ownerId={state?.user?.id}
                   sessions={recentSessions}
                   playerLevel={playerLevel}
                   skillLevel={state?.skill_summaries?.find((s) => s.domain === "sports")?.level || 1}

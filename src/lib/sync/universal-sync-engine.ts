@@ -12,7 +12,7 @@
  * 7. Cero llamadas a Gemini; cero efectos sobre GP, XP o COP.
  */
 
-import crypto from "node:crypto";
+import { sha256Hex } from "./sha256.ts";
 
 export type SyncEntityDomain = "gym_sets" | "work_projects" | "work_tasks" | "rubik_cubes";
 
@@ -84,7 +84,7 @@ export function computePayloadHash(payload: Record<string, unknown>): string {
   const keys = Object.keys(payload).sort();
   const normalized: Record<string, unknown> = {};
   for (const k of keys) normalized[k] = payload[k];
-  return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex").slice(0, 16);
+  return sha256Hex(JSON.stringify(normalized)).slice(0, 16);
 }
 
 export function computeBackoffMs(attempt: number, baseMs = 1000, maxMs = 30000): number {
@@ -273,11 +273,7 @@ export function enqueueOfflineSyncItem(
   item: Omit<OfflineSyncQueueItem, "idempotencyKey" | "attempts" | "enqueuedAt">
 ): OfflineSyncQueueItem[] {
   if (isDemoSyncRecord(item.record)) return queue;
-  const key = crypto
-    .createHash("sha256")
-    .update(`${item.ownerId}:${item.domain}:${item.record.clientId}:v${item.record.version}`)
-    .digest("hex")
-    .slice(0, 20);
+  const key = sha256Hex(`${item.ownerId}:${item.domain}:${item.record.clientId}:v${item.record.version}`).slice(0, 20);
   if (queue.some((q) => q.idempotencyKey === key)) {
     return queue; // Idempotencia: evita doble envío
   }
