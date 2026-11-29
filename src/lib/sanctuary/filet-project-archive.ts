@@ -21,7 +21,11 @@ import {
   type FiletMeshSize,
   type FiletPatternVersion,
   type FiletRowDirection,
+  type FiletStartCorner,
   type FiletStudioWorkspace,
+  type FiletTraversalAxis,
+  type FiletTraversalConfig,
+  type FiletTraversalDirection,
   type FiletVersionedPattern,
 } from "./filet-crochet-engine.ts";
 import type {
@@ -55,6 +59,10 @@ export interface FiletProjectArchiveFile {
     meshSize: FiletMeshSize;
     orientation: FiletGuidedOrientation;
     firstRowDirection: FiletRowDirection;
+    traversalAxis?: FiletTraversalAxis;
+    traversalDirection?: FiletTraversalDirection;
+    startCorner?: FiletStartCorner;
+    patternVersion?: 1 | 2;
   };
   glyphsUsed: Array<{
     id: string;
@@ -100,6 +108,7 @@ export function buildFiletProjectArchive(params: {
   meshSize: FiletMeshSize;
   orientation?: FiletGuidedOrientation;
   firstRowDirection: FiletRowDirection;
+  traversal?: FiletTraversalConfig;
   glyphsUsed?: FiletGlyph[];
   includeProgress?: boolean;
   guidedProgress?: FiletGuidedProgressState | null;
@@ -168,6 +177,14 @@ export function buildFiletProjectArchive(params: {
       meshSize: params.meshSize,
       orientation: params.orientation ?? "bottom_to_top",
       firstRowDirection: params.firstRowDirection,
+      ...(params.traversal
+        ? {
+            traversalAxis: params.traversal.traversalAxis,
+            traversalDirection: params.traversal.traversalDirection,
+            startCorner: params.traversal.startCorner,
+            patternVersion: params.traversal.patternVersion,
+          }
+        : {}),
     },
     glyphsUsed: cleanGlyphs,
     metadata: {

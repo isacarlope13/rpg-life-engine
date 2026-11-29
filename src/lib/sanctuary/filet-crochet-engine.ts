@@ -74,19 +74,226 @@ export interface FiletAlphabetCollection {
 
 export type FiletRowDirection = "rtl" | "ltr";
 
+export type FiletTraversalAxis = "ROW" | "COLUMN";
+export type FiletTraversalDirection = "SERPENTINE";
+export type FiletStartCorner = "BOTTOM_LEFT" | "TOP_LEFT" | "BOTTOM_RIGHT" | "TOP_RIGHT";
+export type FiletReadingDirection = "btt" | "ttb" | "rtl" | "ltr";
+
+export interface FiletTraversalConfig {
+  traversalAxis: FiletTraversalAxis;
+  traversalDirection: FiletTraversalDirection;
+  startCorner: FiletStartCorner;
+  /** 1 = esquema legacy por filas; 2 = esquema con eje configurable (default COLUMN + BOTTOM_LEFT). */
+  patternVersion: 1 | 2;
+}
+
+export const DEFAULT_NEW_PATTERN_TRAVERSAL: FiletTraversalConfig = {
+  traversalAxis: "COLUMN",
+  traversalDirection: "SERPENTINE",
+  startCorner: "BOTTOM_LEFT",
+  patternVersion: 2,
+};
+
+export interface FiletCellCoordinate {
+  row: number;
+  col: number;
+}
+
+export interface FiletTraversalPass {
+  /** Número de vuelta 1-based (1..W en COLUMN, 1..H en ROW). */
+  passNumber: number;
+  /** Índice 0-based de la vuelta. */
+  passIndex: number;
+  axis: FiletTraversalAxis;
+  /** Índice de columna (0..W-1) en COLUMN o índice de fila (0..H-1) en ROW. */
+  matrixIndex: number;
+  readingDirection: FiletReadingDirection;
+  cells: FiletCell[];
+  coordinates: FiletCellCoordinate[];
+}
+
 export interface FiletRowRun {
   cell: FiletCell;
   count: number;
 }
 
 export interface FiletRowInstruction {
-  /** Número de vuelta en crochet (1 = fila inferior del gráfico). */
+  /** Número de vuelta en crochet (1..W en COLUMN, 1..H en ROW). */
   rowNumber: number;
-  /** Índice 0-based dentro de la matriz (0 = fila superior). */
+  /** Índice 0-based de fila en ROW (o -1 en COLUMN). */
   matrixRowIndex: number;
+  /** Índice 0-based de columna en COLUMN (o null en ROW). */
+  matrixColIndex?: number | null;
+  axis?: FiletTraversalAxis;
   direction: FiletRowDirection;
+  readingDirection?: FiletReadingDirection;
   runs: FiletRowRun[];
   summary: string;
+}
+
+export function resolveLegacyRowTraversal(
+  orientation: "bottom_to_top" | "top_to_bottom" = "bottom_to_top",
+  firstRowDirection: FiletRowDirection = "rtl"
+): FiletTraversalConfig {
+  const startCorner: FiletStartCorner =
+    orientation === "top_to_bottom"
+      ? firstRowDirection === "rtl"
+        ? "TOP_RIGHT"
+        : "TOP_LEFT"
+      : firstRowDirection === "rtl"
+      ? "BOTTOM_RIGHT"
+      : "BOTTOM_LEFT";
+  return {
+    traversalAxis: "ROW",
+    traversalDirection: "SERPENTINE",
+    startCorner,
+    patternVersion: 1,
+  };
+}
+
+export function resolveTraversalConfig(
+  input?: Partial<FiletTraversalConfig> | null,
+  legacyOrientation: "bottom_to_top" | "top_to_bottom" = "bottom_to_top",
+  legacyFirstRowDirection: FiletRowDirection = "rtl"
+): FiletTraversalConfig {
+  if (!input || !input.traversalAxis) {
+    return resolveLegacyRowTraversal(legacyOrientation, legacyFirstRowDirection);
+  }
+  const axis: FiletTraversalAxis = input.traversalAxis === "COLUMN" ? "COLUMN" : "ROW";
+  const validCorners: FiletStartCorner[] = ["BOTTOM_LEFT", "TOP_LEFT", "BOTTOM_RIGHT", "TOP_RIGHT"];
+  const startCorner: FiletStartCorner =
+    input.startCorner && validCorners.includes(input.startCorner)
+      ? input.startCorner
+      : axis === "COLUMN"
+      ? "BOTTOM_LEFT"
+      : resolveLegacyRowTraversal(legacyOrientation, legacyFirstRowDirection).startCorner;
+  return {
+    traversalAxis: axis,
+    traversalDirection: "SERPENTINE",
+    startCorner,
+    patternVersion: input.patternVersion === 1 && axis === "ROW" ? 1 : 2,
+  };
+}
+
+export function formatFiletReadingDirection(
+  readingDirection: FiletReadingDirection,
+  compact = false
+): string {
+  switch (readingDirection) {
+    case "btt":
+      return compact ? "Abajo -> Arriba" : "Abajo→Arriba (↑)";
+    case "ttb":
+      return compact ? "Arriba -> Abajo" : "Arriba→Abajo (↓)";
+    case "rtl":
+      return compact ? "Der -> Izq" : "Der→Izq (invertida)";
+    case "ltr":
+      return compact ? "Izq -> Der" : "Izq→Der (normal)";
+  }
+}
+
+/**
+ * ÚNICA FUENTE DE VERDAD DEL RECORRIDO DE MATRIZ (Fase 6).
+ * Recorre la matriz binaria intacta (sin rotar, reflejar ni transponer)
+ * según `traversalAxis` (COLUMN o ROW), `traversalDirection` (SERPENTINE) y `startCorner`.
+ *
+ * Orientación definitiva para nuevos patrones (`COLUMN` + `BOTTOM_LEFT`):
+ * - Avance izquierda → derecha: col = 0 .. W - 1 (total vueltas = W, celdas por vuelta = H).
+ * - Columnas de índice par (0, 2, 4... / vueltas impares 1, 3, 5...): fila H - 1 → 0 (abajo → arriba).
+ * - Columnas de índice impar (1, 3, 5... / vueltas pares 2, 4, 6...): fila 0 → H - 1 (arriba → abajo).
+ */
+export function traverseFiletMatrix(
+  matrix: BinaryMatrix,
+  traversal: FiletTraversalConfig = DEFAULT_NEW_PATTERN_TRAVERSAL
+): FiletTraversalPass[] {
+  const check = validateBinaryMatrix(matrix, {
+    maxWidth: FILET_MAX_PATTERN_DIM,
+    maxHeight: FILET_MAX_PATTERN_DIM,
+  });
+  if (!check.valid) {
+    throw new Error(check.errors.join(" "));
+  }
+
+  const height = check.height;
+  const width = check.width;
+  const passes: FiletTraversalPass[] = [];
+
+  if (traversal.traversalAxis === "COLUMN") {
+    const startLeft =
+      traversal.startCorner === "BOTTOM_LEFT" || traversal.startCorner === "TOP_LEFT";
+    const firstPassBottomToTop =
+      traversal.startCorner === "BOTTOM_LEFT" || traversal.startCorner === "BOTTOM_RIGHT";
+
+    for (let passIndex = 0; passIndex < width; passIndex++) {
+      const col = startLeft ? passIndex : width - 1 - passIndex;
+      const isEvenPass = passIndex % 2 === 0;
+      const bottomToTop = isEvenPass ? firstPassBottomToTop : !firstPassBottomToTop;
+      const readingDirection: FiletReadingDirection = bottomToTop ? "btt" : "ttb";
+      const cells: FiletCell[] = [];
+      const coordinates: FiletCellCoordinate[] = [];
+
+      if (bottomToTop) {
+        for (let r = height - 1; r >= 0; r--) {
+          cells.push(matrix[r][col]);
+          coordinates.push({ row: r, col });
+        }
+      } else {
+        for (let r = 0; r < height; r++) {
+          cells.push(matrix[r][col]);
+          coordinates.push({ row: r, col });
+        }
+      }
+
+      passes.push({
+        passNumber: passIndex + 1,
+        passIndex,
+        axis: "COLUMN",
+        matrixIndex: col,
+        readingDirection,
+        cells,
+        coordinates,
+      });
+    }
+    return passes;
+  }
+
+  // Eje ROW (compatibilidad retroactiva y modo opcional por filas)
+  const startBottom =
+    traversal.startCorner === "BOTTOM_LEFT" || traversal.startCorner === "BOTTOM_RIGHT";
+  const firstPassRtl =
+    traversal.startCorner === "BOTTOM_RIGHT" || traversal.startCorner === "TOP_RIGHT";
+
+  for (let passIndex = 0; passIndex < height; passIndex++) {
+    const row = startBottom ? height - 1 - passIndex : passIndex;
+    const isEvenPass = passIndex % 2 === 0;
+    const rtl = isEvenPass ? firstPassRtl : !firstPassRtl;
+    const readingDirection: FiletReadingDirection = rtl ? "rtl" : "ltr";
+    const cells: FiletCell[] = [];
+    const coordinates: FiletCellCoordinate[] = [];
+
+    if (rtl) {
+      for (let c = width - 1; c >= 0; c--) {
+        cells.push(matrix[row][c]);
+        coordinates.push({ row, col: c });
+      }
+    } else {
+      for (let c = 0; c < width; c++) {
+        cells.push(matrix[row][c]);
+        coordinates.push({ row, col: c });
+      }
+    }
+
+    passes.push({
+      passNumber: passIndex + 1,
+      passIndex,
+      axis: "ROW",
+      matrixIndex: row,
+      readingDirection,
+      cells,
+      coordinates,
+    });
+  }
+
+  return passes;
 }
 
 export interface FiletPatternCompositionSpec {
@@ -639,30 +846,16 @@ export function createAlphabetCollection(params: {
  */
 export function generateFiletRowInstructions(
   matrix: BinaryMatrix,
-  firstRowDirection: FiletRowDirection = "rtl"
+  firstRowDirection: FiletRowDirection = "rtl",
+  traversal?: FiletTraversalConfig
 ): FiletRowInstruction[] {
-  const check = validateBinaryMatrix(matrix);
-  if (!check.valid) {
-    throw new Error(check.errors.join(" "));
-  }
+  const effectiveTraversal =
+    traversal ?? resolveLegacyRowTraversal("bottom_to_top", firstRowDirection);
+  const passes = traverseFiletMatrix(matrix, effectiveTraversal);
 
-  const instructions: FiletRowInstruction[] = [];
-  const height = matrix.length;
-
-  for (let rowNum = 1; rowNum <= height; rowNum++) {
-    const matrixRowIndex = height - rowNum;
-    const isOdd = rowNum % 2 === 1;
-    const direction: FiletRowDirection = isOdd
-      ? firstRowDirection
-      : firstRowDirection === "rtl"
-      ? "ltr"
-      : "rtl";
-
-    const rowCells =
-      direction === "rtl" ? matrix[matrixRowIndex].slice().reverse() : matrix[matrixRowIndex].slice();
-
+  return passes.map((pass) => {
     const runs: FiletRowRun[] = [];
-    for (const cell of rowCells) {
+    for (const cell of pass.cells) {
       const last = runs[runs.length - 1];
       if (last && last.cell === cell) {
         last.count += 1;
@@ -671,18 +864,30 @@ export function generateFiletRowInstructions(
       }
     }
 
-    const dirLabel = direction === "rtl" ? "Der→Izq" : "Izq→Der";
-    const segments = runs.map((run) => `${run.count} ${run.cell === 1 ? "llena" : "calada"}${run.count === 1 ? "" : "s"}`);
-    instructions.push({
-      rowNumber: rowNum,
-      matrixRowIndex,
-      direction,
+    const legacyDir: FiletRowDirection =
+      pass.readingDirection === "rtl" || pass.readingDirection === "btt" ? "rtl" : "ltr";
+    const dirLabel =
+      pass.axis === "COLUMN"
+        ? pass.readingDirection === "btt"
+          ? `Col ${pass.matrixIndex + 1} · Abajo→Arriba ↑`
+          : `Col ${pass.matrixIndex + 1} · Arriba→Abajo ↓`
+        : pass.readingDirection === "rtl"
+        ? "Der→Izq"
+        : "Izq→Der";
+    const segments = runs.map(
+      (run) => `${run.count} ${run.cell === 1 ? "llena" : "calada"}${run.count === 1 ? "" : "s"}`
+    );
+    return {
+      rowNumber: pass.passNumber,
+      matrixRowIndex: pass.axis === "ROW" ? pass.matrixIndex : -1,
+      matrixColIndex: pass.axis === "COLUMN" ? pass.matrixIndex : null,
+      axis: pass.axis,
+      direction: legacyDir,
+      readingDirection: pass.readingDirection,
       runs,
-      summary: `V${rowNum} (${dirLabel}): ${segments.join(", ")}`,
-    });
-  }
-
-  return instructions;
+      summary: `V${pass.passNumber} (${dirLabel}): ${segments.join(", ")}`,
+    };
+  });
 }
 
 /**
@@ -1598,12 +1803,16 @@ export interface FiletTechnicalConvention {
   turningChainsFilled: 3;
   /** Cadenetas de subida si la vuelta inicia en cuadro vacío (3 cad de altura + cadenas interiores). */
   turningChainsEmpty: 4 | 5;
-  /** Dirección de lectura de la vuelta 1 (base inferior). */
+  /** Dirección horizontal legacy de la vuelta 1 (conservada por compatibilidad ROW). */
   firstRowDirection: FiletRowDirection;
+  /** Configuración canónica de recorrido (Fase 6: COLUMN + BOTTOM_LEFT para nuevos patrones; ROW para legacy). */
+  traversal?: FiletTraversalConfig;
 }
 
 export interface FiletFoundationSpec {
+  /** Celdas por vuelta sobre las que se monta la cadena inicial (H en COLUMN, W en ROW). */
   gridWidth: number;
+  cellsPerPass?: number;
   baseStitches: number;
   startingCell: FiletCell;
   turningChains: number;
@@ -1623,6 +1832,7 @@ export interface FiletCompiledRun {
 
 export interface FiletRowRunSequence {
   direction: FiletRowDirection;
+  readingDirection?: FiletReadingDirection;
   totalSquares: number;
   filledSquares: number;
   emptySquares: number;
@@ -1632,8 +1842,14 @@ export interface FiletRowRunSequence {
 
 export interface FiletTechnicalRowPlan {
   rowNumber: number;
+  /** Índice de fila en eje ROW (-1 en eje COLUMN). */
   matrixRowIndex: number;
+  /** Índice de columna en eje COLUMN (null en eje ROW). */
+  matrixColIndex?: number | null;
+  axis?: FiletTraversalAxis;
   direction: FiletRowDirection;
+  readingDirection?: FiletReadingDirection;
+  coordinates?: FiletCellCoordinate[];
   startingCell: FiletCell;
   turningChains: number;
   expectedBaseStitches: number;
@@ -1648,8 +1864,13 @@ export interface FiletTechnicalRowPlan {
 
 export interface FiletTechnicalPatternPlan {
   convention: FiletTechnicalConvention;
+  traversal: FiletTraversalConfig;
   gridWidth: number;
   gridHeight: number;
+  /** Total de vueltas a tejer: W en COLUMN, H en ROW. */
+  totalPasses: number;
+  /** Celdas por vuelta: H en COLUMN, W en ROW. */
+  cellsPerPass: number;
   foundation: FiletFoundationSpec;
   totalSquares: number;
   totalFilledSquares: number;
@@ -1657,10 +1878,57 @@ export interface FiletTechnicalPatternPlan {
   rows: FiletTechnicalRowPlan[];
 }
 
+export interface FiletMathematicalAuditResult {
+  valid: boolean;
+  axis: FiletTraversalAxis;
+  startCorner: FiletStartCorner;
+  totalPasses: number;
+  expectedPasses: number;
+  cellsPerPass: number;
+  expectedCellsPerPass: number;
+  visitedCells: number;
+  expectedTotalCells: number;
+  duplicateCells: number;
+  omittedCells: number;
+  firstCellCoordinate: FiletCellCoordinate | null;
+  foundationValid: boolean;
+  reconstructionMatchesOriginal: boolean;
+  errors: string[];
+}
+
+export interface FiletGaugeInput {
+  /** Cuadros horizontales en 10 cm (muestra de tensión). Default 10 cuadros / 10 cm. */
+  meshesPer10CmHorizontal?: number;
+  /** Cuadros verticales en 10 cm (muestra de tensión). Default 10 cuadros / 10 cm. */
+  meshesPer10CmVertical?: number;
+  /** Metros estimados de hilo cada 100 puntos (pa + cad). Default 1.8 m / 100 pts. */
+  metersPer100Stitches?: number;
+  /** Gramos de hilo por cada 100 metros (etiqueta del ovillo). Default 20 g / 100 m. */
+  gramsPer100Meters?: number;
+  /** Velocidad de tejido en puntos por minuto (opcional, default 22 pts/min). */
+  stitchesPerMinute?: number;
+}
+
+export interface FiletMaterialAndDimensionEstimate {
+  physicalWidthCm: number;
+  physicalHeightCm: number;
+  totalDoubleCrochets: number;
+  totalInnerChains: number;
+  totalTurningChains: number;
+  totalFoundationChains: number;
+  totalStitches: number;
+  estimatedYarnMeters: number;
+  estimatedYarnGrams: number;
+  estimatedMinutes: number;
+}
+
 export function createFiletTechnicalConvention(
   meshSize: FiletMeshSize = 3,
-  firstRowDirection: FiletRowDirection = "rtl"
+  firstRowDirection: FiletRowDirection = "rtl",
+  traversal?: FiletTraversalConfig
 ): FiletTechnicalConvention {
+  const effectiveTraversal =
+    traversal ?? resolveLegacyRowTraversal("bottom_to_top", firstRowDirection);
   if (meshSize === 4) {
     return {
       meshSize: 4,
@@ -1671,6 +1939,7 @@ export function createFiletTechnicalConvention(
       turningChainsFilled: 3,
       turningChainsEmpty: 5,
       firstRowDirection,
+      traversal: effectiveTraversal,
     };
   }
   return {
@@ -1682,25 +1951,47 @@ export function createFiletTechnicalConvention(
     turningChainsFilled: 3,
     turningChainsEmpty: 4,
     firstRowDirection,
+    traversal: effectiveTraversal,
   };
 }
 
+/**
+ * Crea la convención técnica definitiva para nuevos patrones (Fase 6):
+ * Eje COLUMN, serpenteo, esquina inicial BOTTOM_LEFT (vuelta 1 abajo→arriba).
+ */
+export function createDefaultColumnFiletConvention(
+  meshSize: FiletMeshSize = 3,
+  startCorner: FiletStartCorner = "BOTTOM_LEFT"
+): FiletTechnicalConvention {
+  return createFiletTechnicalConvention(meshSize, "ltr", {
+    traversalAxis: "COLUMN",
+    traversalDirection: "SERPENTINE",
+    startCorner,
+    patternVersion: 2,
+  });
+}
+
 export function calculateFiletFoundationSpec(
-  gridWidth: number,
+  cellsPerPass: number,
   startingCell: FiletCell,
   convention: FiletTechnicalConvention
 ): FiletFoundationSpec {
-  if (!Number.isInteger(gridWidth) || gridWidth < 1) {
-    throw new Error("El ancho en cuadros debe ser un entero positivo.");
+  if (!Number.isInteger(cellsPerPass) || cellsPerPass < 1) {
+    throw new Error("El número de cuadros por vuelta debe ser un entero positivo.");
   }
-  const baseStitches = gridWidth * convention.stepStitchesPerMesh + 1;
+  const baseStitches = cellsPerPass * convention.stepStitchesPerMesh + 1;
   const turningChains =
     startingCell === 1 ? convention.turningChainsFilled : convention.turningChainsEmpty;
   const totalFoundationChains = baseStitches + turningChains;
-  const formulaDescription = `Malla de ${convention.meshSize} con bordes compartidos: (${gridWidth} × ${convention.stepStitchesPerMesh}) + 1 = ${baseStitches} puntos base + ${turningChains} cad de subida = ${totalFoundationChains} cadenetas iniciales.`;
+  const axisNote =
+    convention.traversal?.traversalAxis === "COLUMN"
+      ? ` (eje columnas: ${cellsPerPass} cuadros de altura por vuelta)`
+      : "";
+  const formulaDescription = `Malla de ${convention.meshSize} con bordes compartidos${axisNote}: (${cellsPerPass} × ${convention.stepStitchesPerMesh}) + 1 = ${baseStitches} puntos base + ${turningChains} cad de subida = ${totalFoundationChains} cadenetas iniciales.`;
 
   return {
-    gridWidth,
+    gridWidth: cellsPerPass,
+    cellsPerPass,
     baseStitches,
     startingCell,
     turningChains,
@@ -1709,26 +2000,25 @@ export function calculateFiletFoundationSpec(
   };
 }
 
-/**
- * Compila una fila binaria en secuencias consecutivas de cuadros llenos y vacíos
- * en lectura normal (`ltr`: izquierda→derecha) o invertida (`rtl`: derecha→izquierda).
- */
-export function compileFiletRowRuns(
-  row: FiletCell[],
-  direction: FiletRowDirection,
-  convention: FiletTechnicalConvention = createFiletTechnicalConvention(3)
-): FiletRowRunSequence {
-  if (!Array.isArray(row) || row.length === 0) {
-    throw new Error("La fila debe contener al menos un cuadro binario.");
+function compileOrderedCellsToRuns(
+  ordered: FiletCell[],
+  convention: FiletTechnicalConvention
+): {
+  runs: FiletCompiledRun[];
+  filledSquares: number;
+  emptySquares: number;
+  shortNotation: string;
+} {
+  if (!Array.isArray(ordered) || ordered.length === 0) {
+    throw new Error("La vuelta debe contener al menos un cuadro binario.");
   }
-  const ordered = direction === "rtl" ? row.slice().reverse() : row.slice();
   const runs: FiletCompiledRun[] = [];
   let filledSquares = 0;
   let emptySquares = 0;
 
   for (const cell of ordered) {
     if (cell !== 0 && cell !== 1) {
-      throw new Error("Cada cuadro de la fila debe ser 0 (vacío) o 1 (lleno).");
+      throw new Error("Cada cuadro de la vuelta debe ser 0 (vacío) o 1 (lleno).");
     }
     if (cell === 1) filledSquares += 1;
     else emptySquares += 1;
@@ -1747,25 +2037,55 @@ export function compileFiletRowRuns(
     }
   }
 
-  // Calcular puntos técnicos exactos con bordes compartidos por secuencia
   for (const run of runs) {
     if (run.cell === 1) {
-      // Cada cuadro lleno aporta (innerDcPerFilledMesh) interiores + 1 poste de cierre compartido
       run.additionalDcCount = run.count * convention.stepStitchesPerMesh;
       run.innerChainsCount = 0;
     } else {
-      // Cada cuadro vacío aporta (innerChainsPerEmptyMesh) cadenas interiores + 1 poste de cierre compartido
       run.additionalDcCount = run.count;
       run.innerChainsCount = run.count * convention.innerChainsPerEmptyMesh;
     }
   }
 
   const shortNotation = runs
-    .map((r) => `${r.count} ${r.kind === "filled" ? (r.count === 1 ? "lleno" : "llenos") : r.count === 1 ? "vacío" : "vacíos"}`)
+    .map(
+      (r) =>
+        `${r.count} ${
+          r.kind === "filled"
+            ? r.count === 1
+              ? "lleno"
+              : "llenos"
+            : r.count === 1
+            ? "vacío"
+            : "vacíos"
+        }`
+    )
     .join(", ");
+
+  return { runs, filledSquares, emptySquares, shortNotation };
+}
+
+/**
+ * Compila una fila binaria en secuencias consecutivas de cuadros llenos y vacíos
+ * en lectura normal (`ltr`: izquierda→derecha) o invertida (`rtl`: derecha→izquierda).
+ */
+export function compileFiletRowRuns(
+  row: FiletCell[],
+  direction: FiletRowDirection,
+  convention: FiletTechnicalConvention = createFiletTechnicalConvention(3)
+): FiletRowRunSequence {
+  if (!Array.isArray(row) || row.length === 0) {
+    throw new Error("La fila debe contener al menos un cuadro binario.");
+  }
+  const ordered = direction === "rtl" ? row.slice().reverse() : row.slice();
+  const { runs, filledSquares, emptySquares, shortNotation } = compileOrderedCellsToRuns(
+    ordered,
+    convention
+  );
 
   return {
     direction,
+    readingDirection: direction,
     totalSquares: ordered.length,
     filledSquares,
     emptySquares,
@@ -1786,7 +2106,6 @@ export function compileFiletTechnicalRow(
   const turningChains =
     startingCell === 1 ? convention.turningChainsFilled : convention.turningChainsEmpty;
 
-  // Primer poste vertical lo aporta las 3 cadenetas de subida; el resto son los additionalDcCount
   const totalDoubleCrochets =
     1 + compiled.runs.reduce((acc, r) => acc + r.additionalDcCount, 0);
   const totalInnerChains = compiled.runs.reduce((acc, r) => acc + r.innerChainsCount, 0);
@@ -1800,7 +2119,10 @@ export function compileFiletTechnicalRow(
   return {
     rowNumber,
     matrixRowIndex,
+    matrixColIndex: null,
+    axis: "ROW",
     direction,
+    readingDirection: direction,
     startingCell,
     turningChains,
     expectedBaseStitches,
@@ -1814,9 +2136,59 @@ export function compileFiletTechnicalRow(
   };
 }
 
+function compileTraversalPassToTechnicalRow(
+  pass: FiletTraversalPass,
+  convention: FiletTechnicalConvention
+): FiletTechnicalRowPlan {
+  const { runs, filledSquares, emptySquares, shortNotation } = compileOrderedCellsToRuns(
+    pass.cells,
+    convention
+  );
+  const startingCell: FiletCell = runs[0].cell;
+  const turningChains =
+    startingCell === 1 ? convention.turningChainsFilled : convention.turningChainsEmpty;
+  const totalDoubleCrochets =
+    1 + runs.reduce((acc, r) => acc + r.additionalDcCount, 0);
+  const totalInnerChains = runs.reduce((acc, r) => acc + r.innerChainsCount, 0);
+  const expectedBaseStitches = pass.cells.length * convention.stepStitchesPerMesh + 1;
+  const legacyDir: FiletRowDirection =
+    pass.readingDirection === "rtl" || pass.readingDirection === "btt" ? "rtl" : "ltr";
+
+  const dirLabel =
+    pass.axis === "COLUMN"
+      ? `Col ${pass.matrixIndex + 1} · ${formatFiletReadingDirection(pass.readingDirection)}`
+      : formatFiletReadingDirection(pass.readingDirection);
+
+  const instructionText = `V${pass.passNumber} [${dirLabel}] · Subir ${turningChains} cad (${
+    startingCell === 1
+      ? "inicio lleno"
+      : `inicio vacío, ${convention.innerChainsPerEmptyMesh} cad int.`
+  }) → ${shortNotation} · Total: ${pass.cells.length} cuadros (${totalDoubleCrochets} pa incl. subida, ${totalInnerChains} cad int.).`;
+
+  return {
+    rowNumber: pass.passNumber,
+    matrixRowIndex: pass.axis === "ROW" ? pass.matrixIndex : -1,
+    matrixColIndex: pass.axis === "COLUMN" ? pass.matrixIndex : null,
+    axis: pass.axis,
+    direction: legacyDir,
+    readingDirection: pass.readingDirection,
+    coordinates: pass.coordinates,
+    startingCell,
+    turningChains,
+    expectedBaseStitches,
+    totalSquares: pass.cells.length,
+    filledSquares,
+    emptySquares,
+    totalDoubleCrochets,
+    totalInnerChains,
+    runs,
+    instructionText,
+  };
+}
+
 /**
  * Compila una matriz visual completa en un plan técnico de ejecución de Filet Crochet,
- * separando completamente la matriz binaria de la convención de malla (3 o 4 posiciones).
+ * separando completamente la matriz binaria intacta del motor de recorrido y convención de malla.
  */
 export function compileFiletTechnicalPattern(
   matrix: BinaryMatrix,
@@ -1830,41 +2202,209 @@ export function compileFiletTechnicalPattern(
     throw new Error(check.errors.join(" "));
   }
 
-  const rows: FiletTechnicalRowPlan[] = [];
-  for (let rowNumber = 1; rowNumber <= check.height; rowNumber++) {
-    const matrixRowIndex = check.height - rowNumber;
-    const isOdd = rowNumber % 2 === 1;
-    const direction: FiletRowDirection = isOdd
-      ? convention.firstRowDirection
-      : convention.firstRowDirection === "rtl"
-      ? "ltr"
-      : "rtl";
+  const traversal =
+    convention.traversal ??
+    resolveLegacyRowTraversal("bottom_to_top", convention.firstRowDirection);
+  const normalizedConvention: FiletTechnicalConvention = {
+    ...convention,
+    traversal,
+  };
 
-    rows.push(
-      compileFiletTechnicalRow(
-        matrix[matrixRowIndex],
-        rowNumber,
-        matrixRowIndex,
-        direction,
-        convention
-      )
-    );
-  }
+  const passes = traverseFiletMatrix(matrix, traversal);
+  const rows = passes.map((pass) =>
+    compileTraversalPassToTechnicalRow(pass, normalizedConvention)
+  );
 
+  const totalPasses = passes.length;
+  const cellsPerPass = traversal.traversalAxis === "COLUMN" ? check.height : check.width;
   const foundation = calculateFiletFoundationSpec(
-    check.width,
+    cellsPerPass,
     rows[0].startingCell,
-    convention
+    normalizedConvention
   );
 
   return {
-    convention,
+    convention: normalizedConvention,
+    traversal,
     gridWidth: check.width,
     gridHeight: check.height,
+    totalPasses,
+    cellsPerPass,
     foundation,
     totalSquares: check.width * check.height,
     totalFilledSquares: check.filledCount,
     totalEmptySquares: check.openCount,
     rows,
+  };
+}
+
+/**
+ * Reconstruye la matriz binaria (H × W) exclusivamente a partir de las instrucciones
+ * compiladas y su configuración de recorrido. Garantiza biyección exacta sin mutar el diseño.
+ */
+export function reconstructMatrixFromTechnicalPlan(
+  plan: FiletTechnicalPatternPlan
+): BinaryMatrix {
+  const { gridHeight, gridWidth, traversal, rows } = plan;
+  const blank = createEmptyMatrix(gridWidth, gridHeight, 0);
+  const referencePasses = traverseFiletMatrix(blank, traversal);
+
+  if (rows.length !== referencePasses.length) {
+    throw new Error(
+      `Número de vueltas inconsistente: plan=${rows.length}, esperado=${referencePasses.length}.`
+    );
+  }
+
+  const reconstructed = createEmptyMatrix(gridWidth, gridHeight, 0);
+  const visited = new Set<string>();
+
+  for (let i = 0; i < rows.length; i++) {
+    const rowPlan = rows[i];
+    const refPass = referencePasses[i];
+    const expanded: FiletCell[] = [];
+    for (const run of rowPlan.runs) {
+      for (let k = 0; k < run.count; k++) {
+        expanded.push(run.cell);
+      }
+    }
+    if (expanded.length !== refPass.coordinates.length) {
+      throw new Error(
+        `Vuelta ${rowPlan.rowNumber} tiene ${expanded.length} celdas; se esperaban ${refPass.coordinates.length}.`
+      );
+    }
+    for (let j = 0; j < expanded.length; j++) {
+      const { row, col } = refPass.coordinates[j];
+      const key = `${row}:${col}`;
+      if (visited.has(key)) {
+        throw new Error(`Celda duplicada en reconstrucción: (${row}, ${col}).`);
+      }
+      visited.add(key);
+      reconstructed[row][col] = expanded[j];
+    }
+  }
+
+  if (visited.size !== gridWidth * gridHeight) {
+    throw new Error(
+      `Reconstrucción incompleta: visitadas ${visited.size} de ${gridWidth * gridHeight} celdas.`
+    );
+  }
+
+  return reconstructed;
+}
+
+/**
+ * Auditoría matemática determinista de un plan técnico frente a su matriz original.
+ */
+export function auditFiletTechnicalPlan(
+  originalMatrix: BinaryMatrix,
+  plan: FiletTechnicalPatternPlan
+): FiletMathematicalAuditResult {
+  const errors: string[] = [];
+  const height = originalMatrix.length;
+  const width = originalMatrix[0]?.length || 0;
+  const expectedPasses = plan.traversal.traversalAxis === "COLUMN" ? width : height;
+  const expectedCellsPerPass = plan.traversal.traversalAxis === "COLUMN" ? height : width;
+  const expectedTotalCells = width * height;
+
+  if (plan.rows.length !== expectedPasses) {
+    errors.push(`Total de vueltas (${plan.rows.length}) != esperado (${expectedPasses}).`);
+  }
+
+  const seen = new Set<string>();
+  let duplicateCells = 0;
+  for (const r of plan.rows) {
+    if (r.totalSquares !== expectedCellsPerPass) {
+      errors.push(`Vuelta ${r.rowNumber}: ${r.totalSquares} cuadros != ${expectedCellsPerPass}.`);
+    }
+    for (const coord of r.coordinates || []) {
+      const key = `${coord.row}:${coord.col}`;
+      if (seen.has(key)) duplicateCells += 1;
+      else seen.add(key);
+    }
+  }
+  const omittedCells = Math.max(0, expectedTotalCells - seen.size);
+  if (duplicateCells > 0) errors.push(`Celdas duplicadas: ${duplicateCells}.`);
+  if (omittedCells > 0) errors.push(`Celdas omitidas: ${omittedCells}.`);
+
+  const expectedBase = expectedCellsPerPass * plan.convention.stepStitchesPerMesh + 1;
+  const foundationValid =
+    plan.foundation.baseStitches === expectedBase &&
+    plan.foundation.totalFoundationChains === expectedBase + plan.foundation.turningChains;
+  if (!foundationValid) {
+    errors.push("Cadeneta inicial no coincide con celdas por vuelta y convención de malla.");
+  }
+
+  let reconstructionMatchesOriginal = false;
+  try {
+    const rebuilt = reconstructMatrixFromTechnicalPlan(plan);
+    reconstructionMatchesOriginal = matricesEqual(rebuilt, originalMatrix);
+    if (!reconstructionMatchesOriginal) {
+      errors.push("La matriz reconstruida no coincide con la matriz original.");
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : "Error al reconstruir la matriz.");
+  }
+
+  const firstCellCoordinate = plan.rows[0]?.coordinates?.[0] ?? null;
+
+  return {
+    valid: errors.length === 0,
+    axis: plan.traversal.traversalAxis,
+    startCorner: plan.traversal.startCorner,
+    totalPasses: plan.rows.length,
+    expectedPasses,
+    cellsPerPass: plan.cellsPerPass,
+    expectedCellsPerPass,
+    visitedCells: seen.size,
+    expectedTotalCells,
+    duplicateCells,
+    omittedCells,
+    firstCellCoordinate,
+    foundationValid,
+    reconstructionMatchesOriginal,
+    errors,
+  };
+}
+
+/**
+ * Estimación determinista de dimensiones físicas (según muestra de tensión),
+ * materiales (hilo en metros y gramos) y tiempo estimado a partir del plan técnico.
+ * Mantiene la orientación visual intacta (gridWidth horizontal, gridHeight vertical).
+ */
+export function estimateFiletMaterialsAndDimensions(
+  plan: FiletTechnicalPatternPlan,
+  gauge: FiletGaugeInput = {}
+): FiletMaterialAndDimensionEstimate {
+  const meshesH = Math.max(1, Number(gauge.meshesPer10CmHorizontal ?? 10));
+  const meshesV = Math.max(1, Number(gauge.meshesPer10CmVertical ?? 10));
+  const metersPer100 = Math.max(0.1, Number(gauge.metersPer100Stitches ?? 1.8));
+  const gramsPer100m = Math.max(1, Number(gauge.gramsPer100Meters ?? 20));
+  const stitchesPerMin = Math.max(1, Number(gauge.stitchesPerMinute ?? 22));
+
+  const physicalWidthCm = Number(((plan.gridWidth / meshesH) * 10).toFixed(1));
+  const physicalHeightCm = Number(((plan.gridHeight / meshesV) * 10).toFixed(1));
+
+  const totalDoubleCrochets = plan.rows.reduce((sum, r) => sum + r.totalDoubleCrochets, 0);
+  const totalInnerChains = plan.rows.reduce((sum, r) => sum + r.totalInnerChains, 0);
+  const totalTurningChains = plan.rows.reduce((sum, r) => sum + r.turningChains, 0);
+  const totalFoundationChains = plan.foundation.totalFoundationChains;
+  const totalStitches =
+    totalDoubleCrochets + totalInnerChains + totalTurningChains + totalFoundationChains;
+
+  const estimatedYarnMeters = Number(((totalStitches / 100) * metersPer100).toFixed(1));
+  const estimatedYarnGrams = Number(((estimatedYarnMeters / 100) * gramsPer100m).toFixed(1));
+  const estimatedMinutes = Math.max(1, Math.round(totalStitches / stitchesPerMin));
+
+  return {
+    physicalWidthCm,
+    physicalHeightCm,
+    totalDoubleCrochets,
+    totalInnerChains,
+    totalTurningChains,
+    totalFoundationChains,
+    totalStitches,
+    estimatedYarnMeters,
+    estimatedYarnGrams,
+    estimatedMinutes,
   };
 }

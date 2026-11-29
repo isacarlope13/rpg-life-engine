@@ -19,11 +19,17 @@ import {
   cloneBinaryMatrix,
   compileFiletTechnicalPattern,
   createFiletTechnicalConvention,
+  formatFiletReadingDirection,
+  resolveLegacyRowTraversal,
+  resolveTraversalConfig,
   validateBinaryMatrix,
   type BinaryMatrix,
   type FiletMeshSize,
+  type FiletReadingDirection,
   type FiletRowDirection,
   type FiletTechnicalPatternPlan,
+  type FiletTraversalAxis,
+  type FiletTraversalConfig,
 } from "./filet-crochet-engine.ts";
 import type { FiletGuidedOrientation } from "./filet-guided-engine.ts";
 
@@ -56,6 +62,8 @@ export interface FiletExportConfig {
   meshSize: FiletMeshSize;
   orientation: FiletGuidedOrientation;
   firstRowDirection: FiletRowDirection;
+  /** Configuración canónica de recorrido (Fase 6). Si se omite, resuelve legacy ROW por compatibilidad. */
+  traversal?: FiletTraversalConfig;
   marginMm: number;
   showPerimeterNumbers: boolean;
   showGridLines: boolean;
@@ -75,6 +83,7 @@ export interface UniversalExportModel {
   meshSize: FiletMeshSize;
   orientation: FiletGuidedOrientation;
   firstRowDirection: FiletRowDirection;
+  traversal: FiletTraversalConfig;
   marginMm: number;
   showPerimeterNumbers: boolean;
   showGridLines: boolean;
@@ -146,7 +155,9 @@ export interface PngExportResult {
 
 export interface PrintableInstructionRow {
   rowNumber: number;
+  axis: FiletTraversalAxis;
   direction: FiletRowDirection;
+  readingDirection: FiletReadingDirection;
   directionLabel: string;
   segmentsText: string;
   filledCount: number;
@@ -165,6 +176,9 @@ export interface PrintableInstructionsDocument {
   gridWidth: number;
   gridHeight: number;
   meshSize: FiletMeshSize;
+  traversal: FiletTraversalConfig;
+  totalPasses: number;
+  cellsPerPass: number;
   conventionDisclaimer: string;
   foundationChains: number;
   foundationFormula: string;
@@ -231,13 +245,15 @@ export function buildUniversalExportModel(config: FiletExportConfig): UniversalE
   const matrix = cloneBinaryMatrix(config.matrix);
   const gridHeight = matrix.length;
   const gridWidth = matrix[0]?.length || 0;
-  const orientedMatrix =
-    config.orientation === "top_to_bottom" ? [...matrix].reverse() : matrix;
+  const traversal: FiletTraversalConfig = config.traversal
+    ? resolveTraversalConfig(config.traversal, config.orientation, config.firstRowDirection)
+    : resolveLegacyRowTraversal(config.orientation, config.firstRowDirection);
   const convention = createFiletTechnicalConvention(
     config.meshSize,
-    config.firstRowDirection
+    config.firstRowDirection,
+    traversal
   );
-  const technicalPlan = compileFiletTechnicalPattern(orientedMatrix, convention);
+  const technicalPlan = compileFiletTechnicalPattern(matrix, convention);
 
   // Referencia histórica sanitizada (jamás incluye IDs privados ni rutas locales)
   const cleanRef: FiletExportHistoricalRef | null = config.historicalRef?.documentTitle
@@ -261,6 +277,7 @@ export function buildUniversalExportModel(config: FiletExportConfig): UniversalE
     meshSize: config.meshSize,
     orientation: config.orientation,
     firstRowDirection: config.firstRowDirection,
+    traversal,
     marginMm: Math.max(5, Math.min(40, Number(config.marginMm ?? 12))),
     showPerimeterNumbers: Boolean(config.showPerimeterNumbers),
     showGridLines: Boolean(config.showGridLines),
@@ -285,10 +302,13 @@ export function buildPrintableInstructionsDocument(
     const segmentsText = r.runs
       .map((run) => `${run.count} ${run.kind === "filled" ? "lleno(s)" : "vacio(s)"}`)
       .join(", ");
+    const readingDir: FiletReadingDirection = r.readingDirection ?? r.direction;
     return {
       rowNumber: r.rowNumber,
+      axis: r.axis ?? plan.traversal.traversalAxis,
       direction: r.direction,
-      directionLabel: r.direction === "rtl" ? "Der -> Izq" : "Izq -> Der",
+      readingDirection: readingDir,
+      directionLabel: formatFiletReadingDirection(readingDir, true),
       segmentsText,
       filledCount: r.filledSquares,
       emptyCount: r.emptySquares,
@@ -301,9 +321,14 @@ export function buildPrintableInstructionsDocument(
     };
   });
 
-  const widthInvariantVerified = rows.every(
-    (row) => row.filledCount + row.emptyCount === model.gridWidth && row.totalWidth === model.gridWidth
-  );
+  const expectedCellsPerPass = plan.cellsPerPass;
+  const widthInvariantVerified =
+    rows.length === plan.totalPasses &&
+    rows.every(
+      (row) =>
+        row.filledCount + row.emptyCount === expectedCellsPerPass &&
+        row.totalWidth === expectedCellsPerPass
+    );
 
   return {
     patternName: model.patternName,
@@ -311,6 +336,9 @@ export function buildPrintableInstructionsDocument(
     gridWidth: model.gridWidth,
     gridHeight: model.gridHeight,
     meshSize: model.meshSize,
+    traversal: plan.traversal,
+    totalPasses: plan.totalPasses,
+    cellsPerPass: plan.cellsPerPass,
     conventionDisclaimer: `Calculos validos exclusivamente para la convencion seleccionada: Malla de ${model.meshSize} con bordes compartidos (${plan.convention.innerChainsPerEmptyMesh} cad interior(es) por cuadro vacio; paso ${model.meshSize - 1}). No constituye una formula universal para otras convenciones de filet crochet.`,
     foundationChains: plan.foundation.baseStitches,
     foundationFormula: plan.foundation.formulaDescription,
@@ -382,11 +410,21 @@ export function exportPatternToSvg(
       `${model.patternName} (v${model.versionNumber})`
     )}</text>`
   );
+  const firstPass = model.technicalPlan.rows[0];
+  const firstDirText = firstPass
+    ? formatFiletReadingDirection(firstPass.readingDirection ?? firstPass.direction, true)
+    : model.firstRowDirection === "rtl"
+    ? "Der -> Izq"
+    : "Izq -> Der";
+  const axisSubtitle =
+    model.traversal.traversalAxis === "COLUMN"
+      ? `Eje: Columnas (${model.traversal.startCorner}) · ${model.technicalPlan.totalPasses} vueltas de ${model.technicalPlan.cellsPerPass} cuadros`
+      : `Eje: Filas`;
   parts.push(
     `<text x="${originX}" y="38" font-family="sans-serif" font-size="10" fill="#555555">${escapeXml(
-      `${model.gridWidth}x${model.gridHeight} cuadros · Malla ${model.meshSize} · Vuelta 1: ${
-        model.firstRowDirection === "rtl" ? "Der -> Izq" : "Izq -> Der"
-      }${model.historicalRef ? ` · Ref: ${model.historicalRef.documentTitle}` : ""}`
+      `${model.gridWidth}x${model.gridHeight} cuadros · Malla ${model.meshSize} · ${axisSubtitle} · Vuelta 1: ${firstDirText}${
+        model.historicalRef ? ` · Ref: ${model.historicalRef.documentTitle}` : ""
+      }`
     )}</text>`
   );
 
@@ -428,26 +466,40 @@ export function exportPatternToSvg(
     }
   }
 
-  // Numeración en los 4 lados
+  // Numeración en los 4 lados (coherente con el eje de recorrido)
   if (model.showPerimeterNumbers) {
     const fontSize = Math.max(7, Math.min(11, Math.floor(cellPx * 0.65)));
     const colStep = cellPx < 10 ? 5 : 1;
+    const isColumnAxis = model.traversal.traversalAxis === "COLUMN";
+    const passByCol = new Map<number, { passNum: number; arrow: string }>();
+    if (isColumnAxis) {
+      for (const r of model.technicalPlan.rows) {
+        if (typeof r.matrixColIndex === "number") {
+          passByCol.set(r.matrixColIndex, {
+            passNum: r.rowNumber,
+            arrow: r.readingDirection === "btt" ? "↑" : "↓",
+          });
+        }
+      }
+    }
     for (let c = 0; c < model.gridWidth; c++) {
-      const colNum = c + 1;
+      const colMeta = passByCol.get(c);
+      const colNum = colMeta ? colMeta.passNum : c + 1;
       if (colStep > 1 && colNum !== 1 && colNum !== model.gridWidth && colNum % colStep !== 0) {
         continue;
       }
       const cx = originX + c * cellPx + cellPx / 2;
+      const topLabel = colMeta ? `${colNum}${colMeta.arrow}` : `${colNum}`;
       parts.push(
-        `<text x="${cx}" y="${originY - 6}" text-anchor="middle" font-family="monospace" font-size="${fontSize}" fill="#333333">${colNum}</text>`
+        `<text x="${cx}" y="${originY - 6}" text-anchor="middle" font-family="monospace" font-size="${fontSize}" fill="#333333">${escapeXml(topLabel)}</text>`
       );
       parts.push(
-        `<text x="${cx}" y="${originY + gridPxH + fontSize + 4}" text-anchor="middle" font-family="monospace" font-size="${fontSize}" fill="#333333">${colNum}</text>`
+        `<text x="${cx}" y="${originY + gridPxH + fontSize + 4}" text-anchor="middle" font-family="monospace" font-size="${fontSize}" fill="#333333">${escapeXml(topLabel)}</text>`
       );
     }
     for (let r = 0; r < model.gridHeight; r++) {
       const rowNum =
-        model.orientation === "top_to_bottom" ? r + 1 : model.gridHeight - r;
+        model.orientation === "top_to_bottom" && !isColumnAxis ? r + 1 : model.gridHeight - r;
       const cy = originY + r * cellPx + cellPx * 0.72;
       parts.push(
         `<text x="${originX - 5}" y="${cy}" text-anchor="end" font-family="monospace" font-size="${fontSize}" fill="#333333">${rowNum}</text>`
@@ -853,11 +905,19 @@ export function exportPatternToVectorPdf(
           `${model.patternName} — v${model.versionNumber}`
         )}) Tj ET`
       );
+      const firstPdfPass = model.technicalPlan.rows[0];
+      const firstPdfDir = firstPdfPass
+        ? formatFiletReadingDirection(firstPdfPass.readingDirection ?? firstPdfPass.direction, true)
+        : model.firstRowDirection === "rtl"
+        ? "Der->Izq"
+        : "Izq->Der";
+      const pdfAxisLabel =
+        model.traversal.traversalAxis === "COLUMN"
+          ? `Columnas (${model.traversal.startCorner}) | ${model.technicalPlan.totalPasses} vueltas x ${model.technicalPlan.cellsPerPass} cuadros`
+          : `Filas`;
       ops.push(
         `BT /F1 8.5 Tf ${marginPt.toFixed(2)} ${(topY - 28).toFixed(2)} Td (${sanitizePdfText(
-          `Dimensiones: ${model.gridWidth}x${model.gridHeight} | Malla ${model.meshSize} | Vuelta 1: ${
-            model.firstRowDirection === "rtl" ? "Der->Izq" : "Izq->Der"
-          } | Bloque (${tr + 1},${tc + 1}) de ${tileRows}x${tileCols} | Cols ${cStart + 1}-${cEnd + 1}`
+          `Dimensiones: ${model.gridWidth}x${model.gridHeight} | Malla ${model.meshSize} | Eje: ${pdfAxisLabel} | Vuelta 1: ${firstPdfDir} | Bloque (${tr + 1},${tc + 1}) de ${tileRows}x${tileCols} | Cols ${cStart + 1}-${cEnd + 1}`
         )}) Tj ET`
       );
       if (model.historicalRef) {
@@ -917,28 +977,43 @@ export function exportPatternToVectorPdf(
         }
       }
 
-      // Numeración perimetral global (4 lados)
+      // Numeración perimetral global (4 lados, coherente con eje COLUMN/ROW)
       if (model.showPerimeterNumbers) {
         const numFont = Math.max(5.5, Math.min(8, Number((cellSizePt * 0.55).toFixed(1))));
         const stepC = cellSizePt < 9 ? 5 : 1;
+        const isColumnAxis = model.traversal.traversalAxis === "COLUMN";
+        const passByCol = new Map<number, { passNum: number; arrow: string }>();
+        if (isColumnAxis) {
+          for (const r of model.technicalPlan.rows) {
+            if (typeof r.matrixColIndex === "number") {
+              passByCol.set(r.matrixColIndex, {
+                passNum: r.rowNumber,
+                arrow: r.readingDirection === "btt" ? "^" : "v",
+              });
+            }
+          }
+        }
         ops.push(`0 0 0 rg`);
         for (let c = 0; c < tileWCells; c++) {
-          const globalColNum = cStart + c + 1;
+          const globalColIdx = cStart + c;
+          const colMeta = passByCol.get(globalColIdx);
+          const globalColNum = colMeta ? colMeta.passNum : globalColIdx + 1;
           if (stepC > 1 && globalColNum !== cStart + 1 && globalColNum !== cEnd + 1 && globalColNum % stepC !== 0) {
             continue;
           }
+          const colLabel = colMeta ? `${globalColNum}${colMeta.arrow}` : `${globalColNum}`;
           const x = gridOriginX + c * cellSizePt + 1.5;
           ops.push(
-            `BT /F1 ${numFont} Tf ${x.toFixed(2)} ${(gridTopY + 5).toFixed(2)} Td (${globalColNum}) Tj ET`
+            `BT /F1 ${numFont} Tf ${x.toFixed(2)} ${(gridTopY + 5).toFixed(2)} Td (${sanitizePdfText(colLabel)}) Tj ET`
           );
           ops.push(
-            `BT /F1 ${numFont} Tf ${x.toFixed(2)} ${(gridBottomY - 10).toFixed(2)} Td (${globalColNum}) Tj ET`
+            `BT /F1 ${numFont} Tf ${x.toFixed(2)} ${(gridBottomY - 10).toFixed(2)} Td (${sanitizePdfText(colLabel)}) Tj ET`
           );
         }
         for (let r = 0; r < tileHCells; r++) {
           const globalRowIdx = rStart + r;
           const rowNum =
-            model.orientation === "top_to_bottom"
+            model.orientation === "top_to_bottom" && !isColumnAxis
               ? globalRowIdx + 1
               : model.gridHeight - globalRowIdx;
           const y = gridTopY - (r + 0.72) * cellSizePt;

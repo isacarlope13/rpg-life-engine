@@ -23,15 +23,22 @@ import {
   cloneBinaryMatrix,
   compileFiletTechnicalPattern,
   createFiletTechnicalConvention,
+  resolveLegacyRowTraversal,
+  resolveTraversalConfig,
   validateBinaryMatrix,
   type BinaryMatrix,
+  type FiletCellCoordinate,
   type FiletCompiledRun,
   type FiletMeshSize,
   type FiletPatternVersion,
+  type FiletReadingDirection,
   type FiletRowDirection,
+  type FiletStartCorner,
   type FiletTechnicalConvention,
   type FiletTechnicalPatternPlan,
   type FiletTechnicalRowPlan,
+  type FiletTraversalAxis,
+  type FiletTraversalConfig,
 } from "./filet-crochet-engine.ts";
 
 export type FiletGuidedSyncState =
@@ -116,8 +123,15 @@ export interface GuidedStepMutationResult {
 export interface GuidedActiveRowView {
   rowNumber: number;
   totalRows: number;
+  /** Índice de fila en eje ROW (-1 en eje COLUMN). */
   matrixRowIndex: number;
+  /** Índice de columna en eje COLUMN (null en eje ROW). */
+  matrixColIndex: number | null;
+  traversalAxis: FiletTraversalAxis;
+  startCorner: FiletStartCorner;
   direction: FiletRowDirection;
+  readingDirection: FiletReadingDirection;
+  coordinates: FiletCellCoordinate[];
   segments: FiletCompiledRun[];
   activeSegmentIndex: number;
   activeSegment: FiletCompiledRun | null;
@@ -163,12 +177,34 @@ export interface GuidedConflictReport {
 // BLOQUE 1 — CREACIÓN DE SNAPSHOT INMUTABLE PARA PROYECTO DE TEJIDO
 // ============================================================================
 
+export function resolveSnapshotTraversal(
+  snapshot: Pick<
+    LinkedFiletPatternSnapshot,
+    "orientation" | "first_row_direction" | "traversal_axis" | "traversal_direction" | "start_corner" | "pattern_version"
+  >
+): FiletTraversalConfig {
+  if (!snapshot.traversal_axis) {
+    return resolveLegacyRowTraversal(snapshot.orientation, snapshot.first_row_direction);
+  }
+  return resolveTraversalConfig(
+    {
+      traversalAxis: snapshot.traversal_axis,
+      traversalDirection: snapshot.traversal_direction ?? "SERPENTINE",
+      startCorner: snapshot.start_corner,
+      patternVersion: snapshot.pattern_version,
+    },
+    snapshot.orientation,
+    snapshot.first_row_direction
+  );
+}
+
 export function buildLinkedFiletPatternSnapshot(params: {
   patternId: string;
   patternName: string;
   version: FiletPatternVersion;
   convention: FiletTechnicalConvention;
   orientation?: FiletGuidedOrientation;
+  traversal?: FiletTraversalConfig;
   createdAt?: string;
 }): LinkedFiletPatternSnapshot {
   const validated = validateBinaryMatrix(params.version.matrix);
@@ -178,6 +214,13 @@ export function buildLinkedFiletPatternSnapshot(params: {
   const frozenMatrix = cloneBinaryMatrix(params.version.matrix);
   const gridHeight = frozenMatrix.length;
   const gridWidth = frozenMatrix[0]?.length || 0;
+  const orientation: FiletGuidedOrientation = params.orientation ?? "bottom_to_top";
+  const effectiveTraversal =
+    params.traversal ??
+    params.convention.traversal ??
+    resolveLegacyRowTraversal(orientation, params.convention.firstRowDirection);
+  const totalPasses =
+    effectiveTraversal.traversalAxis === "COLUMN" ? gridWidth : gridHeight;
 
   return {
     pattern_id: params.patternId,
@@ -189,9 +232,17 @@ export function buildLinkedFiletPatternSnapshot(params: {
     grid_height: gridHeight,
     technique: "Filet Crochet",
     mesh_size: params.convention.meshSize,
-    orientation: params.orientation ?? "bottom_to_top",
+    orientation,
     first_row_direction: params.convention.firstRowDirection,
-    total_rows: gridHeight,
+    ...(effectiveTraversal.traversalAxis === "COLUMN" || effectiveTraversal.patternVersion === 2
+      ? {
+          traversal_axis: effectiveTraversal.traversalAxis,
+          traversal_direction: effectiveTraversal.traversalDirection,
+          start_corner: effectiveTraversal.startCorner,
+          pattern_version: effectiveTraversal.patternVersion,
+        }
+      : {}),
+    total_rows: totalPasses,
     created_at: params.createdAt || params.version.createdAt || new Date().toISOString(),
   };
 }
@@ -229,6 +280,13 @@ export function validateLinkedFiletPatternSnapshot(
   }
   const orientation: FiletGuidedOrientation =
     s.orientation === "top_to_bottom" ? "top_to_bottom" : "bottom_to_top";
+  if (s.traversal_axis !== undefined && s.traversal_axis !== "ROW" && s.traversal_axis !== "COLUMN") {
+    return { valid: false, error: "traversal_axis debe ser 'ROW' o 'COLUMN'." };
+  }
+  const validCorners: FiletStartCorner[] = ["BOTTOM_LEFT", "TOP_LEFT", "BOTTOM_RIGHT", "TOP_RIGHT"];
+  if (s.start_corner !== undefined && !validCorners.includes(s.start_corner)) {
+    return { valid: false, error: "start_corner inválido." };
+  }
   const check = validateBinaryMatrix(s.matrix as BinaryMatrix);
   if (!check.valid) {
     return { valid: false, error: check.errors.join("; ") || "Matriz binaria inválida." };
@@ -236,6 +294,16 @@ export function validateLinkedFiletPatternSnapshot(
   const matrix = cloneBinaryMatrix(s.matrix as BinaryMatrix);
   const gridHeight = matrix.length;
   const gridWidth = matrix[0]?.length || 0;
+  const hasExplicitTraversal = s.traversal_axis !== undefined;
+  const resolvedTraversal = resolveSnapshotTraversal({
+    orientation,
+    first_row_direction: s.first_row_direction,
+    traversal_axis: s.traversal_axis,
+    traversal_direction: s.traversal_direction,
+    start_corner: s.start_corner,
+    pattern_version: s.pattern_version,
+  });
+  const totalPasses = resolvedTraversal.traversalAxis === "COLUMN" ? gridWidth : gridHeight;
 
   return {
     valid: true,
@@ -251,28 +319,34 @@ export function validateLinkedFiletPatternSnapshot(
       mesh_size: s.mesh_size,
       orientation,
       first_row_direction: s.first_row_direction,
-      total_rows: gridHeight,
+      ...(hasExplicitTraversal
+        ? {
+            traversal_axis: resolvedTraversal.traversalAxis,
+            traversal_direction: resolvedTraversal.traversalDirection,
+            start_corner: resolvedTraversal.startCorner,
+            pattern_version: resolvedTraversal.patternVersion,
+          }
+        : {}),
+      total_rows: totalPasses,
       created_at: s.created_at || new Date().toISOString(),
     },
   };
 }
 
 // ============================================================================
-// COMPILACIÓN TÉCNICA DE FILAS PARA LA MESA GUIADA
+// COMPILACIÓN TÉCNICA DE VUELTAS PARA LA MESA GUIADA (ÚNICA FUENTE DE VERDAD)
 // ============================================================================
 
 export function compileGuidedTechnicalPattern(
   snapshot: LinkedFiletPatternSnapshot
 ): FiletTechnicalPatternPlan {
-  const sourceMatrix =
-    snapshot.orientation === "top_to_bottom"
-      ? [...snapshot.matrix].reverse()
-      : snapshot.matrix;
+  const traversal = resolveSnapshotTraversal(snapshot);
   const convention = createFiletTechnicalConvention(
     snapshot.mesh_size,
-    snapshot.first_row_direction
+    snapshot.first_row_direction,
+    traversal
   );
-  return compileFiletTechnicalPattern(sourceMatrix as BinaryMatrix, convention);
+  return compileFiletTechnicalPattern(snapshot.matrix as BinaryMatrix, convention);
 }
 
 export function getGuidedRowInstruction(
@@ -287,11 +361,30 @@ export function getMatrixRowIndexForGuidedRow(
   snapshot: LinkedFiletPatternSnapshot,
   rowNumber: number
 ): number {
-  const clamped = Math.max(1, Math.min(snapshot.total_rows, Math.floor(rowNumber)));
-  if (snapshot.orientation === "top_to_bottom") {
+  const traversal = resolveSnapshotTraversal(snapshot);
+  if (traversal.traversalAxis === "COLUMN") {
+    return -1;
+  }
+  const clamped = Math.max(1, Math.min(snapshot.grid_height, Math.floor(rowNumber)));
+  if (traversal.startCorner === "TOP_LEFT" || traversal.startCorner === "TOP_RIGHT") {
     return clamped - 1;
   }
-  return snapshot.total_rows - clamped;
+  return snapshot.grid_height - clamped;
+}
+
+export function getMatrixColIndexForGuidedPass(
+  snapshot: LinkedFiletPatternSnapshot,
+  passNumber: number
+): number | null {
+  const traversal = resolveSnapshotTraversal(snapshot);
+  if (traversal.traversalAxis !== "COLUMN") {
+    return null;
+  }
+  const clamped = Math.max(1, Math.min(snapshot.grid_width, Math.floor(passNumber)));
+  if (traversal.startCorner === "BOTTOM_RIGHT" || traversal.startCorner === "TOP_RIGHT") {
+    return snapshot.grid_width - clamped;
+  }
+  return clamped - 1;
 }
 
 // ============================================================================
@@ -898,11 +991,17 @@ export function buildGuidedActiveRowView(
     }
   }
 
+  const traversal = resolveSnapshotTraversal(state.snapshot);
   return {
     rowNumber: rowInst.rowNumber,
     totalRows: state.totalRows,
     matrixRowIndex: getMatrixRowIndexForGuidedRow(state.snapshot, rowInst.rowNumber),
+    matrixColIndex: getMatrixColIndexForGuidedPass(state.snapshot, rowInst.rowNumber),
+    traversalAxis: traversal.traversalAxis,
+    startCorner: traversal.startCorner,
     direction: rowInst.direction,
+    readingDirection: rowInst.readingDirection ?? rowInst.direction,
+    coordinates: rowInst.coordinates ?? [],
     segments: segs,
     activeSegmentIndex: activeIdx,
     activeSegment: segs[activeIdx] || null,
@@ -952,7 +1051,13 @@ export function buildGuidedProgressSummary(
  */
 export function formatGuidedSegmentSpeech(view: GuidedActiveRowView): string {
   const dirLabel =
-    view.direction === "rtl" ? "de derecha a izquierda" : "de izquierda a derecha";
+    view.readingDirection === "btt"
+      ? "de abajo hacia arriba"
+      : view.readingDirection === "ttb"
+      ? "de arriba hacia abajo"
+      : view.readingDirection === "rtl"
+      ? "de derecha a izquierda"
+      : "de izquierda a derecha";
   if (view.allSegmentsCompleted) {
     return `Vuelta ${view.rowNumber} de ${view.totalRows} lista para confirmar. Todos los segmentos están completos.`;
   }
