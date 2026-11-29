@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import {
   createVersionedPattern,
   DEFAULT_NEW_PATTERN_TRAVERSAL,
@@ -16,14 +18,20 @@ const accounts = [
 ];
 
 if ((process.env.QA_APP_URL || origin) !== origin ||
-    accounts.some(([email, password]) => !email?.endsWith("@oakhaven.test") || !password) ||
-    accounts[0][0] === accounts[1][0]) {
-  console.error("BLOCKED: se necesitan dos cuentas temporales distintas @oakhaven.test y el lanzador local de QA.");
+    accounts[0][0] !== "qa-filet-owner-2026@example.com" ||
+    accounts[1][0] !== "qa-filet-other-2026@example.com" ||
+    accounts.some(([, password]) => !password)) {
+  console.error("BLOCKED: se necesitan las dos cuentas QA existentes y el lanzador local de QA.");
   process.exit(2);
 }
 
 const preflight = await fetch(origin + "/login", { redirect: "error" });
 assert.equal(preflight.headers.get("x-oakhaven-qa"), qaRef, "Instancia QA aislada requerida antes de enviar credenciales");
+
+const qaConfig = parseEnv(readFileSync(".env.qa", "utf8"));
+assert.equal(qaConfig.NEXT_PUBLIC_SUPABASE_URL, "https://" + qaHost);
+const publicKey = qaConfig.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+assert.ok(publicKey, "Clave publica QA requerida");
 
 const { chromium } = await import("playwright");
 const browser = await chromium.launch();
@@ -136,6 +144,30 @@ try {
   assert.equal(restored.deletedAt, null);
   assert.deepEqual(restored.payload, latest.payload);
   assert.equal(await find(b.page), undefined);
+  async function readFromBrowser(session) {
+    const cookies = await session.context.cookies(origin);
+    const token = cookies.find((cookie) => cookie.name === "rpg_access_token");
+    if (!token) throw new Error("No hay sesion QA autenticada para comprobar RLS.");
+    const endpoint = new URL("https://" + qaHost + "/rest/v1/gym_workout_sets");
+    endpoint.searchParams.set("select", "client_id");
+    endpoint.searchParams.set("client_id", "eq." + set.clientId);
+    return session.page.evaluate(async ({ url, key, jwt }) => {
+      try {
+        const response = await fetch(url, {
+          headers: { apikey: key, Authorization: "Bearer " + jwt },
+          redirect: "error", cache: "no-store",
+        });
+        if (!response.ok) return { ok: false, ids: [] };
+        const rows = await response.json();
+        return { ok: true, ids: rows.map((row) => row.client_id) };
+      } catch {
+        return { ok: false, ids: [] };
+      }
+    }, { url: endpoint.href, key: publicKey, jwt: decodeURIComponent(token.value) });
+  }
+  assert.deepEqual(await readFromBrowser(clean), { ok: true, ids: [set.clientId] });
+  assert.deepEqual(await readFromBrowser(b), { ok: true, ids: [] });
+  console.log("RLS: lectura directa QA autenticada para la cuenta propietaria y la segunda cuenta.");
   assert.equal(unexpectedHosts.size, 0);
   console.log("Gimnasio API: creacion, consulta, concurrencia, reintento, aislamiento, reconexion, baja y restauracion.");
   console.log("Supabase directo desde navegador: " + ([...observedHosts].join(", ") || "sin solicitudes directas observadas"));

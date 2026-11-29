@@ -12,6 +12,7 @@ import type { SyncRecordEnvelope } from "../src/lib/sync/universal-sync-engine.t
 
 const USER_A = "10000000-0000-4000-8000-000000000001";
 const USER_B = "10000000-0000-4000-8000-000000000002";
+const incrementalSql = fs.readFileSync("supabase/drafts/20261129_gym_workout_sets_qa_incremental.sql", "utf8");
 const pilotSql = fs.readFileSync("supabase/drafts/20261129_gym_workout_sets_pilot.sql", "utf8");
 
 let db: PGlite;
@@ -123,6 +124,8 @@ describe("SQL piloto gym_workout_sets + idempotencia en servidor (PGlite)", () =
   test("migración piloto es aditiva e idempotente (2x consecutivas) y revoca anon + DELETE", async () => {
     await db.exec(pilotSql);
     await db.exec(pilotSql);
+    await db.exec(incrementalSql);
+    await db.exec(incrementalSql);
 
     // anon no tiene privilegios
     await db.exec("BEGIN; SET LOCAL ROLE anon;");
