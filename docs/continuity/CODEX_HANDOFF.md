@@ -8,3 +8,5 @@
 - Evidencia y riesgos en [CLOUD_CERTIFICATION_REPORT.md](../audit/CLOUD_CERTIFICATION_REPORT.md). Mantener el PR en borrador hasta completar la certificación.
 
 Cuota oficial disponible antes del cierre, hora de Bogotá. 29 % de la ventana de cinco horas con restablecimiento el 29 de noviembre a las 5:11 a. m.; 89 % de la semanal con restablecimiento el 3 de diciembre a las 7:32 p. m.
+
+El primer Quality CI detecto que una prueba exigia el archivo local ignorado .env.local. La prueba ahora verifica la plantilla versionada .env.example y paso 20/20 en su archivo de suite. Consultar el PR para el estado del CI del commit publicado.

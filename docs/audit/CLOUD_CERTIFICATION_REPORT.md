@@ -20,3 +20,5 @@ Ciclo del 29 de noviembre de 2026. Rama publicada `integration/cloud-pilot-valid
 ## Reanudación y reversión
 
 Ejecuta el [inventario y delta QA](QA_MANUAL_SQL_RUNBOOK.md) y prepara [la certificación](QA_ACCOUNT_SETUP.md). El SQL conserva las filas existentes. Para detener las escrituras del piloto, fija `OAKHAVEN_SYNC_ENABLED=false`. Mantén en borrador las funciones pendientes de certificación.
+
+El primer Quality CI detecto que una prueba exigia el archivo local ignorado .env.local. La prueba ahora verifica la plantilla versionada .env.example y paso 20/20 en su archivo de suite. Consultar el PR para el estado del CI del commit publicado.
