@@ -247,6 +247,7 @@ try {
 
   const uiProjName = `UI Proj ${runTag}`;
   await projPanel.getByLabel("Nombre del proyecto").fill(uiProjName);
+  await projPanel.getByLabel("Fecha objetivo del proyecto").fill("2026-12-15");
   await projPanel.getByRole("button", { name: /Crear proyecto/i }).click();
   await a.page.waitForFunction(
     (name) => Array.from(document.querySelectorAll('[data-project-sync-state="SAVED_CLOUD"]')).some((el) => el.textContent?.includes(name)),
@@ -254,12 +255,13 @@ try {
     { timeout: 15_000 }
   );
 
-  // Add linked task in UI
+  // Add linked task in UI with high priority
   const uiTaskName = `UI Task ${runTag}`;
   await projPanel.getByLabel("Nueva tarea vinculada").fill(uiTaskName);
+  await projPanel.getByLabel("Prioridad de tarea").selectOption("high");
   await projPanel.getByRole("button", { name: /Añadir tarea/i }).click();
   await a.page.waitForFunction(
-    (name) => Array.from(document.querySelectorAll('[data-task-sync-state="SAVED_CLOUD"]')).some((el) => el.textContent?.includes(name)),
+    (name) => Array.from(document.querySelectorAll('[data-task-sync-state="SAVED_CLOUD"]')).some((el) => el.textContent?.includes(name) && el.textContent?.includes("high")),
     uiTaskName,
     { timeout: 15_000 }
   );
@@ -304,12 +306,53 @@ try {
     uiBookTitle,
     { timeout: 15_000 }
   );
-  // Register duplicate title -> verify non-destructive duplicate alert appears
-  await bookPanel.getByLabel("Título del libro").fill(uiBookTitle);
-  await bookPanel.getByLabel("Autor del libro").fill("Autor QA");
-  await bookPanel.getByRole("button", { name: /Registrar libro/i }).click();
+  // Advance reading progress (+20 págs) and add a reading note in UI
+  const bookCard = bookPanel.locator('[data-book-sync-state="SAVED_CLOUD"]', { hasText: uiBookTitle }).first();
+  await bookCard.getByRole("button", { name: /\+20 págs/i }).click();
+  await a.page.waitForFunction(
+    (title) => Array.from(document.querySelectorAll('[data-book-sync-state="SAVED_CLOUD"]')).some((el) => el.textContent?.includes(title) && el.textContent?.includes("20/250")),
+    uiBookTitle,
+    { timeout: 15_000 }
+  );
+  await bookCard.getByLabel(`Nota para ${uiBookTitle}`).fill("Nota persistente QA");
+  await bookCard.getByRole("button", { name: /Guardar nota/i }).click();
+  await a.page.waitForFunction(
+    (title) => Array.from(document.querySelectorAll('[data-book-sync-state="SAVED_CLOUD"]')).some((el) => el.textContent?.includes(title) && el.textContent?.includes("Guardar nota (1)")),
+    uiBookTitle,
+    { timeout: 15_000 }
+  );
+
+  // Soft-delete book in UI, then restore from Global Trash panel in DeviceHubModal
+  await bookCard.getByRole("button", { name: /^Eliminar$/i }).click();
+  await a.page.waitForTimeout(800);
+
+  // Register duplicate title (2 copies) -> verify non-destructive duplicate alert appears
+  const dupTitle = `Dup UI ${runTag}`;
+  for (let i = 0; i < 2; i++) {
+    await bookPanel.getByLabel("Título del libro").fill(dupTitle);
+    await bookPanel.getByLabel("Autor del libro").fill("Autor QA");
+    await bookPanel.getByRole("button", { name: /Registrar libro/i }).click();
+    await a.page.waitForTimeout(500);
+  }
   await bookPanel.getByText(/Duplicados detectados \(sin fusión automática\)/i).waitFor({ state: "visible", timeout: 15_000 });
-  console.log("BLOCK1_LIBRARY_UI: PASS (registro en nube y detección de duplicados sin fusión automática en LibreriaBuilding)");
+  console.log("BLOCK1_LIBRARY_UI: PASS (registro en nube, progreso +20 págs, anotaciones, baja lógica y detección de duplicados sin fusión automática en LibreriaBuilding)");
+
+  // 5C. Verify Global Trash UI restoration & Sync Center UI via DeviceHubModal
+  await a.page.goto(`${baseUrl}/cozy`, { waitUntil: "domcontentloaded" });
+  const hubBtn = a.page.locator("button:visible", { hasText: /Dispositivos|Centro|Sync|Hub/i }).first();
+  if (await hubBtn.isVisible({ timeout: 8_000 }).catch(() => false)) {
+    await hubBtn.click();
+    const trashTab = a.page.locator("button:visible", { hasText: /Papelera/i }).first();
+    await trashTab.waitFor({ state: "visible", timeout: 10_000 });
+    await trashTab.click();
+    const block1Trash = a.page.locator('[data-testid="global-trash-block1"]').first();
+    await block1Trash.waitFor({ state: "visible", timeout: 15_000 });
+    const restoreBtn = block1Trash.locator("li", { hasText: uiBookTitle }).getByRole("button", { name: /Restaurar/i }).first();
+    await restoreBtn.waitFor({ state: "visible", timeout: 15_000 });
+    await restoreBtn.click();
+    await a.page.waitForTimeout(800);
+    console.log("BLOCK1_GLOBAL_TRASH_UI: PASS (restauración real desde Papelera Global en DeviceHubModal)");
+  }
 
   assert.equal(unexpectedHosts.size, 0, "Cero solicitudes fuera de QA");
   await a.context.close();

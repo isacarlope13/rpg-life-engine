@@ -689,7 +689,7 @@ export function LibreriaBuilding({
          ======================================================================= */}
       {activeTab === "catalogo" && (
         <div className="space-y-4">
-          <ReadingBooksCloudPanel />
+          <ReadingBooksCloudPanel onCloudMutated={onRefreshState} />
           <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Buscador & Filtros */}
             <div className="flex flex-wrap items-center gap-2 flex-1">

@@ -21,7 +21,7 @@ type BookPayload = {
   readingNotes: Array<{ id: string; text: string; page?: number; createdAt: string }>;
 };
 
-export function ReadingBooksCloudPanel() {
+export function ReadingBooksCloudPanel({ onCloudMutated }: { onCloudMutated?: () => Promise<void> | void } = {}) {
   const ownerId = useSessionIdentity();
   const ctrlRef = useRef<UniversalDomainSyncController<BookPayload> | null>(null);
   const [books, setBooks] = useState<DomainSyncedEntity<BookPayload>[]>([]);
@@ -90,6 +90,7 @@ export function ReadingBooksCloudPanel() {
       setTitle("");
       setAuthor("");
       refresh();
+      await onCloudMutated?.();
     } finally {
       setBusy(false);
     }
@@ -101,6 +102,7 @@ export function ReadingBooksCloudPanel() {
     const nextStatus = nextPages >= book.payload.totalPages && book.payload.totalPages > 0 ? "finished" : book.payload.status;
     await ctrlRef.current.edit(book.clientId, { pagesRead: nextPages, status: nextStatus });
     refresh();
+    await onCloudMutated?.();
   }
 
   async function handleAddNote(book: DomainSyncedEntity<BookPayload>) {
@@ -113,6 +115,7 @@ export function ReadingBooksCloudPanel() {
     await ctrlRef.current.edit(book.clientId, { readingNotes: nextNotes });
     setNoteByBook((prev) => ({ ...prev, [book.clientId]: "" }));
     refresh();
+    await onCloudMutated?.();
   }
 
   async function handleToggleArchive(book: DomainSyncedEntity<BookPayload>) {
@@ -120,18 +123,21 @@ export function ReadingBooksCloudPanel() {
     const nextStatus = book.payload.status === "archived" ? "reading" : "archived";
     await ctrlRef.current.edit(book.clientId, { status: nextStatus });
     refresh();
+    await onCloudMutated?.();
   }
 
   async function handleDelete(clientId: string) {
     if (!ctrlRef.current) return;
     await ctrlRef.current.softDelete(clientId);
     refresh();
+    await onCloudMutated?.();
   }
 
   async function handleRestore(clientId: string) {
     if (!ctrlRef.current) return;
     await ctrlRef.current.restore(clientId);
     refresh();
+    await onCloudMutated?.();
   }
 
   return (

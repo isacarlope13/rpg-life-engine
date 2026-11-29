@@ -626,7 +626,7 @@ export function BibliotecaBuilding({
           </div>
 
           {/* BIBLIOTECA PERSONAL EN NUBE (RELEASE B) */}
-          <ReadingBooksCloudPanel />
+          <ReadingBooksCloudPanel onCloudMutated={onRefreshState} />
 
           {/* BÓVEDA DE RECURSOS, GUÍAS & PAPERS DE ESTUDIO */}
           <div className="pt-4 border-t-2 border-[#D8B48A]/40">
