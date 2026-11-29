@@ -66,6 +66,7 @@ import { HikingOutpostBuilding } from "@/components/sanctuary/hiking-outpost-bui
 import { KitchenBuilding } from "@/components/sanctuary/kitchen-building";
 import { OfficeBuilding } from "@/components/sanctuary/office-building";
 import { GymBuilding } from "@/components/sanctuary/gym-building";
+import type { SpacedRepetitionCard } from "@/types/rpg";
 import { JournalingBuilding } from "@/components/sanctuary/journaling-building";
 import { BankBuilding } from "@/components/sanctuary/bank-building";
 import { CinemaBuilding } from "@/components/sanctuary/cinema-building";
@@ -124,7 +125,7 @@ interface EngineStateData {
   next_rubik_scramble?: string;
   skill_sessions: SkillSessionRecord[];
   skill_summaries: SkillDomainSummary[];
-  spaced_cards?: Record<string, unknown>[];
+  spaced_cards?: SpacedRepetitionCard[];
   user?: {
     id?: string;
     username?: string;
