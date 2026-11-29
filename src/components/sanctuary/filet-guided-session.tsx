@@ -128,7 +128,13 @@ export function FiletGuidedSession({
   sessionBridge,
 }: FiletGuidedSessionProps) {
   const filetProjects = useMemo(
-    () => projects.filter((p) => Boolean(p.linked_filet_pattern)),
+    () =>
+      projects.filter(
+        (p) =>
+          Boolean(p.linked_filet_pattern) &&
+          Array.isArray(p.linked_filet_pattern?.matrix) &&
+          p.linked_filet_pattern.matrix.length > 0
+      ),
     [projects]
   );
 
