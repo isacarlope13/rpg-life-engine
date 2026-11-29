@@ -25,6 +25,8 @@ export type SyncEntityDomain =
   | "habit_completions"
   | "cinema_entries"
   | "wishlist_items"
+  | "ink_notebooks"
+  | "ink_pages"
   | "rubik_cubes";
 
 export type SyncStatusLabel =

@@ -19,7 +19,9 @@ export type ReleaseBDomain =
   | "habit_definitions"
   | "habit_completions"
   | "cinema_entries"
-  | "wishlist_items";
+  | "wishlist_items"
+  | "ink_notebooks"
+  | "ink_pages";
 
 export interface UniversalStoredRow {
   ownerId: string;
@@ -190,6 +192,24 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
       notes: String(raw.notes ?? "").slice(0, 1000),
       isRedeemed: Boolean(raw.isRedeemed ?? raw.is_redeemed),
       redeemedAt: typeof (raw.redeemedAt ?? raw.redeemed_at) === "string" ? String(raw.redeemedAt ?? raw.redeemed_at) : null,
+    };
+  }
+  if (domain === "ink_notebooks") {
+    return {
+      title: String(raw.title ?? "Cuaderno").trim().slice(0, 180) || "Cuaderno",
+      coverColor: String(raw.coverColor ?? raw.cover_color ?? "#3A2E2B").slice(0, 32),
+      category: String(raw.category ?? "general").trim().slice(0, 60) || "general",
+      archivedAt: typeof (raw.archivedAt ?? raw.archived_at) === "string" ? String(raw.archivedAt ?? raw.archived_at) : null,
+    };
+  }
+  if (domain === "ink_pages") {
+    return {
+      notebookId: String(raw.notebookId ?? raw.notebook_client_id ?? "").trim().slice(0, 120),
+      pageNumber: Math.max(1, Math.floor(Number(raw.pageNumber ?? raw.page_number) || 1)),
+      title: String(raw.title ?? "Página").trim().slice(0, 180) || "Página",
+      strokes: Array.isArray(raw.strokes) ? raw.strokes.slice(0, 5000) : [],
+      textBlocks: Array.isArray(raw.textBlocks ?? raw.text_blocks) ? ((raw.textBlocks ?? raw.text_blocks) as unknown[]).slice(0, 500) : [],
+      attachments: Array.isArray(raw.attachments) ? raw.attachments.slice(0, 100) : [],
     };
   }
   // reading_books
@@ -449,6 +469,8 @@ const DOMAIN_META: Record<ReleaseBDomain, { table: string; rpc: string; searchCo
   habit_completions: { table: "habit_completions", rpc: "apply_habit_completion", searchCol: "occurrence_date" },
   cinema_entries: { table: "cinema_entries", rpc: "apply_cinema_entry", searchCol: "title" },
   wishlist_items: { table: "wishlist_items", rpc: "apply_wishlist_item", searchCol: "name" },
+  ink_notebooks: { table: "ink_notebooks", rpc: "apply_ink_notebook", searchCol: "title" },
+  ink_pages: { table: "ink_pages", rpc: "apply_ink_page", searchCol: "title" },
 };
 
 function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): UniversalStoredRow {
@@ -578,6 +600,26 @@ function payloadToRpcFields(domain: ReleaseBDomain, payload: Record<string, unkn
       notes: payload.notes ?? "",
       is_redeemed: payload.isRedeemed ?? false,
       redeemed_at: payload.redeemedAt ?? null,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "ink_notebooks") {
+    return {
+      title: payload.title,
+      cover_color: payload.coverColor ?? "#3A2E2B",
+      category: payload.category ?? "general",
+      archived_at: payload.archivedAt ?? null,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "ink_pages") {
+    return {
+      notebook_client_id: payload.notebookId,
+      page_number: payload.pageNumber ?? 1,
+      title: payload.title ?? "Página",
+      strokes: payload.strokes ?? [],
+      text_blocks: payload.textBlocks ?? [],
+      attachments: payload.attachments ?? [],
       deleted_at: deletedAt,
     };
   }
