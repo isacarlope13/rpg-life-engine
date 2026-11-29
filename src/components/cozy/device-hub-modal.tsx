@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import { Download, FileUp, PenTool, ShieldCheck, Watch } from "lucide-react";
+import { Download, FileUp, HardDrive, PenTool, ShieldCheck, Watch } from "lucide-react";
 import type { KnittingProject, Quest, ReadingBook } from "@/types/rpg";
 import { CozyButton, CozyModal, CozyNotification } from "@/components/cozy/ui";
 import { OakHavenInkPad } from "@/components/cozy/oakhaven-ink-pad";
+import { DataRecoveryCenterPanel } from "@/components/cozy/data-recovery-center-panel";
 import { DEVICE_CHANNEL_CAPABILITIES } from "@/lib/devices/wrist-shortcut-contract";
 import {
   buildOakHavenPortabilityBundle,
@@ -41,7 +42,7 @@ export function DeviceHubModal({
   quests,
   notesList,
 }: DeviceHubModalProps) {
-  const [tab, setTab] = useState<"ink" | "wrist" | "portability">("ink");
+  const [tab, setTab] = useState<"ink" | "wrist" | "portability" | "recovery">("ink");
   const [linkedProjectId, setLinkedProjectId] = useState<string>(knittingProjects[0]?.id || "");
   const [includeKnitting, setIncludeKnitting] = useState(true);
   const [includeBooks, setIncludeBooks] = useState(true);
@@ -128,6 +129,7 @@ export function DeviceHubModal({
               { id: "ink", label: "OakHaven Ink (S Pen)", icon: <PenTool className="h-3.5 w-3.5" /> },
               { id: "wrist", label: "Wrist & Atajos iOS", icon: <Watch className="h-3.5 w-3.5" /> },
               { id: "portability", label: "Portabilidad JSON", icon: <Download className="h-3.5 w-3.5" /> },
+              { id: "recovery", label: "Centro de Recuperación", icon: <HardDrive className="h-3.5 w-3.5" /> },
             ] as const
           ).map((item) => (
             <button
@@ -275,6 +277,7 @@ export function DeviceHubModal({
             </div>
           </div>
         )}
+        {tab === "recovery" && <DataRecoveryCenterPanel />}
       </div>
     </CozyModal>
   );
