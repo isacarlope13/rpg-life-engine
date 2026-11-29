@@ -393,7 +393,7 @@ export function finishUniversalSession(
   }
 
   const nowIso = new Date(nowTimestamp).toISOString();
-  let pauses = [...session.pauses];
+  const pauses = [...session.pauses];
 
   // Si estaba pausada al finalizar, cerrar la pausa
   if (session.status === "paused" && session.activePauseStartedAt) {

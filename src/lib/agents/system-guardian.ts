@@ -114,7 +114,7 @@ export class SystemGuardian {
       workingMemory: {},
       permissions: {
         canMutateState: perm.canMutate,
-        allowedCategories: perm.allowedCategories as any,
+        allowedCategories: perm.allowedCategories as AgentState["permissions"]["allowedCategories"],
         maxAutonomousFinancialLimitCop: perm.maxFinancialCop,
       },
     };
