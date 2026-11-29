@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Dumbbell,
   Clock,
@@ -23,6 +23,10 @@ import {
   Info,
   ChevronRight,
   TrendingUp,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  AlertTriangle,
 } from "lucide-react";
 import type { SkillSessionRecord } from "@/types/rpg";
 import { useUniversalSession } from "@/lib/sanctuary/use-universal-session";
@@ -40,8 +44,26 @@ import {
   RPE_DESCRIPTIONS,
   calculateWorkoutMetrics,
 } from "@/lib/sanctuary/gym-engine";
+import {
+  createBrowserGymSyncController,
+  GYM_SYNC_STATE_LABELS,
+  type GymSyncController,
+  type GymSyncSnapshot,
+  type GymVisibleSyncState,
+} from "@/lib/sync/adapters/gym-pilot";
+import type { ConflictStrategy } from "@/lib/sync/core/sync-queue";
+
+const GYM_SYNC_BADGE_STYLE: Record<GymVisibleSyncState, string> = {
+  SAVED_CLOUD: "bg-emerald-100 text-emerald-900 border-emerald-500",
+  SYNCING: "bg-sky-100 text-sky-900 border-sky-500",
+  PENDING: "bg-amber-100 text-amber-900 border-amber-500",
+  OFFLINE: "bg-stone-200 text-stone-800 border-stone-500",
+  ERROR: "bg-rose-100 text-rose-900 border-rose-500",
+  CONFLICT: "bg-purple-100 text-purple-900 border-purple-500",
+};
 
 interface GymBuildingProps {
+  ownerId?: string;
   sessions?: SkillSessionRecord[];
   playerLevel: number;
   skillLevel?: number;
@@ -53,6 +75,7 @@ interface GymBuildingProps {
 }
 
 export function GymBuilding({
+  ownerId,
   sessions = [],
   playerLevel,
   skillLevel = 1,
@@ -73,16 +96,9 @@ export function GymBuilding({
   const [restPresetSecs, setRestPresetSecs] = useState<number>(90);
   const [isResting, setIsResting] = useState<boolean>(false);
 
-  // Series interactivas de la sesión con persistencia segura
-  const [workoutSets, setWorkoutSets] = useState<GymSetRecord[]>(() => {
-    try {
-      const raw = safeLocalStorage.getItem("oakhaven_gym_sets_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [
+  // Series interactivas de la sesión (las series demo nunca se sincronizan; oakhaven_gym_sets_v1 se preserva intacto)
+  const demoTemplateSets: GymSetRecord[] = useMemo(
+    () => [
       {
         id: "demo-set-1",
         exerciseName: "Sentadilla Goblet",
@@ -116,8 +132,76 @@ export function GymBuilding({
         isDemo: true,
         dataOrigin: "demo_template",
       },
-    ];
+    ],
+    []
+  );
+  const [workoutSets, setWorkoutSets] = useState<GymSetRecord[]>(demoTemplateSets);
+  const syncControllerRef = useRef<GymSyncController | null>(null);
+  const [syncSnapshot, setSyncSnapshot] = useState<GymSyncSnapshot>({
+    state: "PENDING",
+    label: GYM_SYNC_STATE_LABELS.PENDING,
+    sets: [],
+    pendingCount: 0,
+    conflictCount: 0,
+    failedCount: 0,
+    conflicts: [],
+    lastSyncedAt: null,
+    lastError: null,
+    migrationPending: false,
+    legacyRealCount: 0,
+    serverConfirmed: false,
   });
+
+  const applySyncSnapshot = (snap: GymSyncSnapshot) => {
+    setSyncSnapshot(snap);
+    if (snap.sets.length > 0) {
+      setWorkoutSets(snap.sets);
+    }
+  };
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    let cleanupListeners: (() => void) | undefined;
+
+    (async () => {
+      try {
+        const ctrl = await createBrowserGymSyncController(ownerId, safeLocalStorage);
+        if (cancelled) return;
+        syncControllerRef.current = ctrl;
+        const initial = await ctrl.hydrateFromCloud();
+        if (!cancelled) applySyncSnapshot(initial);
+
+        const onOnline = () => {
+          void ctrl.syncNow().then((s) => { if (!cancelled) applySyncSnapshot(s); });
+        };
+        const onOffline = () => {
+          void ctrl.getSnapshot().then((s) => { if (!cancelled) applySyncSnapshot(s); });
+        };
+        window.addEventListener("online", onOnline);
+        window.addEventListener("offline", onOffline);
+        cleanupListeners = () => {
+          window.removeEventListener("online", onOnline);
+          window.removeEventListener("offline", onOffline);
+        };
+      } catch (err) {
+        if (!cancelled) {
+          setSyncSnapshot((prev) => ({
+            ...prev,
+            state: "ERROR",
+            label: GYM_SYNC_STATE_LABELS.ERROR,
+            lastError: err instanceof Error ? err.message : "Error al inicializar sincronización de gimnasio.",
+            serverConfirmed: false,
+          }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      cleanupListeners?.();
+    };
+  }, [ownerId]);
 
   // Residente asociado: Bruno
   const brunoResident = useMemo(
@@ -206,26 +290,35 @@ export function GymBuilding({
     triggerHaptic("light");
   };
 
-  // Manejadores de series
+  // Manejadores de series (conectados al Sync Core; cero catch vacíos; nunca toca oakhaven_gym_sets_v1)
+  const reportSyncMutationError = (err: unknown) => {
+    setSyncSnapshot((prev) => ({
+      ...prev,
+      state: "ERROR",
+      label: GYM_SYNC_STATE_LABELS.ERROR,
+      lastError: err instanceof Error ? err.message : "Error al persistir la serie.",
+      serverConfirmed: false,
+    }));
+  };
+
   const handleToggleSetCompleted = (setId: string) => {
     triggerHaptic("light");
+    const target = workoutSets.find((s) => s.id === setId);
+    if (!target) return;
+    const nextCompleted = !target.completed;
+    if (nextCompleted && !isResting) {
+      const defaultRest = GYM_ROUTINES_CATALOG[selectedRoutineKey]?.defaultRestSecs || 90;
+      setRestPresetSecs(defaultRest);
+      setRestTimeLeft(defaultRest);
+      setIsResting(true);
+    }
     setWorkoutSets((prev) =>
-      prev.map((set) => {
-        if (set.id === setId) {
-          const nextCompleted = !set.completed;
-          if (nextCompleted && !isResting) {
-            // Auto-iniciar descanso con el preset de la rutina actual
-            const defaultRest =
-              GYM_ROUTINES_CATALOG[selectedRoutineKey]?.defaultRestSecs || 90;
-            setRestPresetSecs(defaultRest);
-            setRestTimeLeft(defaultRest);
-            setIsResting(true);
-          }
-          return { ...set, completed: nextCompleted };
-        }
-        return set;
-      })
+      prev.map((s) => (s.id === setId ? { ...s, completed: nextCompleted } : s))
     );
+    const ctrl = syncControllerRef.current;
+    if (ctrl && !target.isDemo) {
+      void ctrl.updateSet(setId, { completed: nextCompleted }).then(applySyncSnapshot).catch(reportSyncMutationError);
+    }
   };
 
   const handleAddSet = () => {
@@ -234,23 +327,25 @@ export function GymBuilding({
       (s) => s.exerciseName === selectedExerciseName
     );
     const lastSet = currentSets[currentSets.length - 1];
-
+    const setId = `set-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newSet: GymSetRecord = {
-      id: `set-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      id: setId,
       exerciseName: selectedExerciseName,
       setNumber: currentSets.length + 1,
       reps: lastSet ? lastSet.reps : 10,
       weightKg: lastSet ? lastSet.weightKg : 16,
       rpe: lastSet ? lastSet.rpe : 8,
       completed: false,
+      isDemo: false,
+      dataOrigin: "real_local",
     };
-    setWorkoutSets((prev) => {
-      const updated = [...prev, newSet];
-      try {
-        safeLocalStorage.setItem("oakhaven_gym_sets_v1", JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    const ctrl = syncControllerRef.current;
+    if (ctrl) {
+      setWorkoutSets((prev) => [...prev.filter((s) => !s.isDemo), newSet]);
+      void ctrl.createSet(newSet).then(applySyncSnapshot).catch(reportSyncMutationError);
+    } else {
+      setWorkoutSets((prev) => [...prev, newSet]);
+    }
   };
 
   const handleUpdateSet = (
@@ -258,24 +353,37 @@ export function GymBuilding({
     field: keyof GymSetRecord,
     val: number
   ) => {
-    setWorkoutSets((prev) => {
-      const updated = prev.map((s) => (s.id === setId ? { ...s, [field]: val } : s));
-      try {
-        safeLocalStorage.setItem("oakhaven_gym_sets_v1", JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    const target = workoutSets.find((s) => s.id === setId);
+    setWorkoutSets((prev) =>
+      prev.map((s) => (s.id === setId ? { ...s, [field]: val } : s))
+    );
+    const ctrl = syncControllerRef.current;
+    if (ctrl && target && !target.isDemo && (field === "reps" || field === "weightKg" || field === "rpe" || field === "setNumber")) {
+      void ctrl.updateSet(setId, { [field]: val }).then(applySyncSnapshot).catch(reportSyncMutationError);
+    }
   };
 
   const handleDeleteSet = (setId: string) => {
     triggerHaptic("warning");
-    setWorkoutSets((prev) => {
-      const updated = prev.filter((s) => s.id !== setId);
-      try {
-        safeLocalStorage.setItem("oakhaven_gym_sets_v1", JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    const target = workoutSets.find((s) => s.id === setId);
+    setWorkoutSets((prev) => prev.filter((s) => s.id !== setId));
+    const ctrl = syncControllerRef.current;
+    if (ctrl && target && !target.isDemo) {
+      void ctrl.deleteSet(setId).then(applySyncSnapshot).catch(reportSyncMutationError);
+    }
+  };
+
+  const handleManualSync = () => {
+    const ctrl = syncControllerRef.current;
+    if (!ctrl) return;
+    const action = syncSnapshot.failedCount > 0 ? ctrl.retryFailed() : ctrl.syncNow();
+    void action.then(applySyncSnapshot).catch(reportSyncMutationError);
+  };
+
+  const handleResolveConflict = (clientId: string, strategy: ConflictStrategy) => {
+    const ctrl = syncControllerRef.current;
+    if (!ctrl) return;
+    void ctrl.resolveConflict(clientId, strategy).then(applySyncSnapshot).catch(reportSyncMutationError);
   };
 
   const handleSelectRoutine = (key: GymRoutineKey) => {
@@ -553,6 +661,83 @@ export function GymBuilding({
                 )}
               </div>
             </div>
+
+            {/* Estado real de sincronización en nube (Piloto Sync Core — gym_workout_sets) */}
+            {ownerId && (
+              <div className="rounded-3xl border-4 border-[#3A2E2B] bg-[#FFFDF8] p-4 shadow-[0_4px_0_#3A2E2B] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      role="status"
+                      data-gym-sync-state={syncSnapshot.state}
+                      className={`inline-flex items-center gap-1.5 rounded-full border-2 px-3 py-1 text-xs font-black ${GYM_SYNC_BADGE_STYLE[syncSnapshot.state]}`}
+                    >
+                      {syncSnapshot.state === "SAVED_CLOUD" && <CheckCircle2 className="h-3.5 w-3.5" />}
+                      {syncSnapshot.state === "SYNCING" && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                      {syncSnapshot.state === "PENDING" && <Cloud className="h-3.5 w-3.5" />}
+                      {syncSnapshot.state === "OFFLINE" && <CloudOff className="h-3.5 w-3.5" />}
+                      {(syncSnapshot.state === "ERROR" || syncSnapshot.state === "CONFLICT") && (
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                      )}
+                      <span>{syncSnapshot.label}</span>
+                    </span>
+                    {syncSnapshot.pendingCount > 0 && (
+                      <span className="text-xs font-bold text-[#6B5A4E]">
+                        ({syncSnapshot.pendingCount} pendiente{syncSnapshot.pendingCount === 1 ? "" : "s"})
+                      </span>
+                    )}
+                  </div>
+                  {(syncSnapshot.pendingCount > 0 || syncSnapshot.failedCount > 0 || syncSnapshot.state === "ERROR") && (
+                    <button
+                      type="button"
+                      onClick={handleManualSync}
+                      className="rounded-xl border-2 border-[#3A2E2B] bg-[#F5EFE6] px-3 py-1 text-xs font-black text-[#3A2E2B] hover:bg-[#EAE0D0] transition cursor-pointer"
+                    >
+                      {syncSnapshot.failedCount > 0 ? "Reintentar" : "Sincronizar"}
+                    </button>
+                  )}
+                </div>
+
+                {syncSnapshot.lastError && (
+                  <p className="text-xs font-bold text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                    {syncSnapshot.lastError}
+                  </p>
+                )}
+
+                {syncSnapshot.legacyRealCount > 0 && (
+                  <p className="text-xs font-semibold text-[#5C4B3B] bg-[#F9F3E8] border border-[#E5D6C0] rounded-xl px-3 py-2">
+                    Se detectaron {syncSnapshot.legacyRealCount} series históricas en almacenamiento local (<code>oakhaven_gym_sets_v1</code>). Permanecen intactas y pueden respaldarse desde el Centro de Recuperación.
+                  </p>
+                )}
+
+                {syncSnapshot.conflicts.length > 0 && (
+                  <div className="space-y-2 border-t-2 border-purple-200 pt-2">
+                    {syncSnapshot.conflicts.map((c) => (
+                      <div key={c.clientId} className="rounded-2xl border-2 border-purple-400 bg-purple-50 p-3 space-y-2">
+                        <p className="text-xs font-black text-purple-950">
+                          Conflicto en {c.local.exerciseName} (Serie #{c.local.setNumber}): {c.reason}
+                        </p>
+                        <p className="text-[11px] font-semibold text-purple-900">
+                          Local v{c.localVersion}: {c.local.reps} reps × {c.local.weightKg} kg
+                          {c.remote ? ` | Nube v${c.remoteVersion ?? "?"}: ${c.remote.reps} reps × ${c.remote.weightKg} kg` : ""}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" onClick={() => handleResolveConflict(c.clientId, "keep_local")} className="rounded-lg border border-purple-700 bg-white px-2.5 py-1 text-[11px] font-black text-purple-900 cursor-pointer">
+                            Mantener local
+                          </button>
+                          <button type="button" onClick={() => handleResolveConflict(c.clientId, "keep_remote")} className="rounded-lg border border-purple-700 bg-white px-2.5 py-1 text-[11px] font-black text-purple-900 cursor-pointer">
+                            Mantener nube
+                          </button>
+                          <button type="button" onClick={() => handleResolveConflict(c.clientId, "keep_both")} className="rounded-lg border border-purple-700 bg-purple-700 px-2.5 py-1 text-[11px] font-black text-white cursor-pointer">
+                            Conservar ambos
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Selector de Rutina Activa & Hidratación */}
             <div className="rounded-3xl border-4 border-[#3A2E2B] bg-[#FFFDF8] p-5 sm:p-6 shadow-[0_6px_0_#3A2E2B] space-y-4">
