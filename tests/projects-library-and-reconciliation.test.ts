@@ -10,7 +10,13 @@ import {
   buildSyncCenterModuleRows,
   buildTrashCenterRows,
 } from "../src/lib/sync/center/real-center-selectors.ts";
-import { previewHistoricalBackupReconciliation } from "../src/lib/recovery/historical-reconciliation.ts";
+import {
+  buildSelectiveRecoveryPlan,
+  previewHistoricalBackupReconciliation,
+  readHistoricalBackupForReview,
+} from "../src/lib/recovery/historical-reconciliation.ts";
+import { encryptBackupJson } from "../src/lib/recovery/backup-crypto.ts";
+import { exportLocalRecoveryBundle } from "../src/lib/recovery/data-recovery-center.ts";
 import { applyLifecycleAction, LifecycleError } from "../src/lib/sync/lifecycle/entity-lifecycle.ts";
 
 const OWNER = "owner-1";
@@ -168,5 +174,86 @@ describe("Reconciliación histórica multidispositivo (Dry-Run)", () => {
     assert.equal(report.conflictsRequiringDecision[0].clientId, "set-diff");
     assert.equal(report.blockedByTombstone.length, 1);
     assert.equal(report.blockedByTombstone[0].clientId, "set-deleted");
+  });
+
+  test("Reconciliacion cifrada 3 dispositivos (Windows, iPhone, Galaxy Tab) + diff remoto Gimnasio + seleccion individual", async () => {
+    const pass = "qa-synthetic-recovery-2026!";
+    const mkStorage = (entries: Record<string, unknown>) => {
+      const m = new Map<string, string>(Object.entries(entries).map(([k, v]) => [k, JSON.stringify(v)]));
+      return {
+        get length() { return m.size; },
+        key(i: number) { return [...m.keys()][i] ?? null; },
+        getItem(k: string) { return m.get(k) ?? null; },
+      };
+    };
+
+    const winBundle = await exportLocalRecoveryBundle({
+      storage: mkStorage({
+        oakhaven_gym_sets_v1: [
+          { id: "set-local-only", ownerId: OWNER, exerciseName: "Peso Muerto", reps: 6 },
+          { id: "set-already-cloud", ownerId: OWNER, exerciseName: "Press Banca", reps: 8 },
+        ],
+      }),
+      deviceId: "dev-win-qa",
+      deviceLabel: "Windows QA",
+    });
+    const iosBundle = await exportLocalRecoveryBundle({
+      storage: mkStorage({
+        oakhaven_gym_sets_v1: [
+          { id: "set-ios-only", ownerId: OWNER, exerciseName: "Dominadas", reps: 10 },
+          { id: "set-already-cloud", ownerId: OWNER, exerciseName: "Press Banca", reps: 8 },
+        ],
+      }),
+      deviceId: "dev-ios-qa",
+      deviceLabel: "iPhone QA",
+    });
+    const tabBundle = await exportLocalRecoveryBundle({
+      storage: mkStorage({
+        oakhaven_gym_sets_v1: [
+          { id: "set-remote-conflict", ownerId: OWNER, exerciseName: "Remo", reps: 12 },
+        ],
+      }),
+      deviceId: "dev-tab-qa",
+      deviceLabel: "Galaxy Tab QA",
+    });
+
+    const encWin = JSON.stringify(await encryptBackupJson(JSON.stringify(winBundle), pass));
+    const encIos = JSON.stringify(await encryptBackupJson(JSON.stringify(iosBundle), pass));
+    const encTab = JSON.stringify(await encryptBackupJson(JSON.stringify(tabBundle), pass));
+
+    const [rWin, rIos, rTab] = await Promise.all([
+      readHistoricalBackupForReview(encWin, pass, OWNER),
+      readHistoricalBackupForReview(encIos, pass, OWNER),
+      readHistoricalBackupForReview(encTab, pass, OWNER),
+    ]);
+    assert.equal(rWin.ownership, "matching");
+    assert.equal(rIos.ownership, "matching");
+    assert.equal(rTab.ownership, "matching");
+
+    const report = previewHistoricalBackupReconciliation({
+      bundles: [rWin.bundle, rIos.bundle, rTab.bundle],
+      existingTombstones: [],
+      existingRemoteRecords: [
+        { clientId: "set-already-cloud", moduleId: "gym", payload: { id: "set-already-cloud", ownerId: OWNER, exerciseName: "Press Banca", reps: 8 } },
+        { clientId: "set-remote-conflict", moduleId: "gym", payload: { id: "set-remote-conflict", ownerId: OWNER, exerciseName: "Remo", reps: 15 } },
+      ],
+    });
+
+    assert.deepEqual(report.acceptedDevices, ["Windows QA", "iPhone QA", "Galaxy Tab QA"]);
+    assert.equal(report.alreadyInRemote.length, 1);
+    assert.equal(report.alreadyInRemote[0].clientId, "set-already-cloud");
+    assert.deepEqual(report.gymMissingFromRemote.map((i) => i.clientId).sort(), ["set-ios-only", "set-local-only"]);
+    assert.equal(report.conflictsRequiringDecision.length, 1);
+    assert.equal(report.conflictsRequiringDecision[0].clientId, "set-remote-conflict");
+    assert.equal(report.moduleSummaries.length, 1);
+    assert.equal(report.moduleSummaries[0].moduleId, "gym");
+
+    // Selección individual: elegir solo set-local-only, omitir set-ios-only
+    const plan = buildSelectiveRecoveryPlan(report, ["gym::set-local-only"]);
+    assert.equal(plan.dryRun, true);
+    assert.equal(plan.approvalRequired, true);
+    assert.deepEqual(plan.toImport.map((i) => i.clientId), ["set-local-only"]);
+    assert.deepEqual(plan.toKeep.map((i) => i.clientId).sort(), ["set-already-cloud", "set-ios-only"]);
+    assert.deepEqual(plan.toReject.map((i) => i.clientId), ["set-remote-conflict"]);
   });
 });

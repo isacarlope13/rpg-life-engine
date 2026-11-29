@@ -14,7 +14,7 @@
 
 import { sha256Hex } from "./sha256.ts";
 
-export type SyncEntityDomain = "gym_sets" | "work_projects" | "work_tasks" | "rubik_cubes";
+export type SyncEntityDomain = "gym_sets" | "work_projects" | "work_tasks" | "reading_books" | "rubik_cubes";
 
 export type SyncStatusLabel =
   | "SINCRONIZADO"

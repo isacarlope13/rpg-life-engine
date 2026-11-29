@@ -97,17 +97,63 @@ export interface HistoricalDryRunConflict {
   variants: Array<{ deviceLabel: string; exportedAt: string; contentHash: string; payload: Record<string, unknown> }>;
 }
 
+export type ReconciliationDisposition =
+  | "IMPORT_NEW"
+  | "KEEP_EXISTING"
+  | "CONFLICT"
+  | "REJECTED_TOMBSTONE";
+
+export interface ExistingRemoteRecordInput {
+  clientId: string;
+  moduleId: string;
+  contentHash?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface ModuleReconciliationItem {
+  key: string;
+  clientId: string;
+  moduleId: string;
+  label: string;
+  sourceDevices: string[];
+  disposition: ReconciliationDisposition;
+  reason: string;
+  selectable: boolean;
+  payload?: Record<string, unknown>;
+}
+
+export interface ModuleReconciliationSummary {
+  moduleId: string;
+  totalEvaluated: number;
+  importNewCount: number;
+  keepExistingCount: number;
+  conflictCount: number;
+  rejectedCount: number;
+  items: ModuleReconciliationItem[];
+}
+
+export interface SelectiveRecoveryPlan {
+  dryRun: true;
+  approvalRequired: true;
+  toImport: ModuleReconciliationItem[];
+  toKeep: ModuleReconciliationItem[];
+  toReject: ModuleReconciliationItem[];
+}
+
 export interface HistoricalReconciliationDryRunReport {
   dryRun: true;
   approvalRequired: true;
   rejectedBundles: Array<{ deviceLabel: string; reason: string }>;
   acceptedDevices: string[];
   uniqueReadyToImport: NormalizedHistoricalItem[];
+  alreadyInRemote: NormalizedHistoricalItem[];
+  gymMissingFromRemote: NormalizedHistoricalItem[];
   exactDuplicatesCollapsed: number;
   conflictsRequiringDecision: HistoricalDryRunConflict[];
   dependencyChecks: Array<{ clientId: string; moduleId: string; reference: string; presentInBackup: boolean }>;
   financialChecks: Array<{ clientId: string; validCopBalance: boolean; validAccountType: boolean }>;
   blockedByTombstone: Array<{ clientId: string; moduleId: string; tombstoneState: "DELETED" | "PURGED" }>;
+  moduleSummaries: ModuleReconciliationSummary[];
 }
 
 function extractItems(entry: HistoricalBackupEntryInput, deviceLabel: string, exportedAt: string): NormalizedHistoricalItem[] {
@@ -133,9 +179,19 @@ function extractItems(entry: HistoricalBackupEntryInput, deviceLabel: string, ex
   return out;
 }
 
+function itemDisplayLabel(item: { clientId: string; payload?: Record<string, unknown> }): string {
+  const p = item.payload ?? {};
+  for (const key of ["exerciseName", "exercise_name", "title", "name", "label"]) {
+    const val = p[key];
+    if (typeof val === "string" && val.trim().length > 0) return val.trim();
+  }
+  return item.clientId;
+}
+
 export function previewHistoricalBackupReconciliation(params: {
   bundles: HistoricalBackupBundleInput[];
   existingTombstones: Array<Pick<LifecycleRecord, "clientId" | "state" | "deletedAt" | "purgedAt"> & { moduleId?: string }>;
+  existingRemoteRecords?: ExistingRemoteRecordInput[];
 }): HistoricalReconciliationDryRunReport {
   const rejectedBundles: HistoricalReconciliationDryRunReport["rejectedBundles"] = [];
   const acceptedDevices: string[] = [];
@@ -171,6 +227,13 @@ export function previewHistoricalBackupReconciliation(params: {
     tombstoneState: b.state,
   }));
 
+  // Índice de registros ya existentes en Supabase (para detectar faltantes vs ya sincronizados vs conflicto remoto)
+  const remoteByKey = new Map<string, ExistingRemoteRecordInput & { resolvedHash?: string }>();
+  for (const r of params.existingRemoteRecords ?? []) {
+    const resolvedHash = r.contentHash ?? (r.payload ? computePayloadHash(r.payload) : undefined);
+    remoteByKey.set(`${r.moduleId}::${r.clientId}`, { ...r, resolvedHash });
+  }
+
   // Agrupar por (moduleId, clientId) para detectar duplicados exactos vs conflictos entre dispositivos
   const byKey = new Map<string, NormalizedHistoricalItem[]>();
   for (const item of guarded.eligible) {
@@ -179,11 +242,18 @@ export function previewHistoricalBackupReconciliation(params: {
   }
 
   const uniqueReadyToImport: NormalizedHistoricalItem[] = [];
+  const alreadyInRemote: NormalizedHistoricalItem[] = [];
   const conflictsRequiringDecision: HistoricalDryRunConflict[] = [];
+  const moduleItemsMap = new Map<string, ModuleReconciliationItem[]>();
   let exactDuplicatesCollapsed = 0;
 
-  for (const group of byKey.values()) {
+  const pushModuleItem = (entry: ModuleReconciliationItem) => {
+    moduleItemsMap.set(entry.moduleId, [...(moduleItemsMap.get(entry.moduleId) ?? []), entry]);
+  };
+
+  for (const [k, group] of byKey.entries()) {
     const distinctHashes = new Map<string, NormalizedHistoricalItem>();
+    const sourceDevices = [...new Set(group.map((g) => g.sourceDevice))];
     for (const item of group) {
       if (distinctHashes.has(item.contentHash)) {
         exactDuplicatesCollapsed += 1;
@@ -191,8 +261,70 @@ export function previewHistoricalBackupReconciliation(params: {
         distinctHashes.set(item.contentHash, item);
       }
     }
+    const remote = remoteByKey.get(k);
     if (distinctHashes.size === 1) {
-      uniqueReadyToImport.push([...distinctHashes.values()][0]);
+      const winner = [...distinctHashes.values()][0];
+      if (remote) {
+        if (!remote.resolvedHash || remote.resolvedHash === winner.contentHash) {
+          alreadyInRemote.push(winner);
+          pushModuleItem({
+            key: k,
+            clientId: winner.clientId,
+            moduleId: winner.moduleId,
+            label: itemDisplayLabel(winner),
+            sourceDevices,
+            disposition: "KEEP_EXISTING",
+            reason: "Ya existe en Supabase con el mismo contenido; se conserva sin duplicar.",
+            selectable: false,
+            payload: winner.payload,
+          });
+        } else {
+          conflictsRequiringDecision.push({
+            clientId: winner.clientId,
+            moduleId: winner.moduleId,
+            variants: [
+              {
+                deviceLabel: "Supabase (nube actual)",
+                exportedAt: "remote",
+                contentHash: remote.resolvedHash,
+                payload: remote.payload ?? {},
+              },
+              {
+                deviceLabel: winner.sourceDevice,
+                exportedAt: winner.exportedAt,
+                contentHash: winner.contentHash,
+                payload: winner.payload,
+              },
+            ],
+          });
+          pushModuleItem({
+            key: k,
+            clientId: winner.clientId,
+            moduleId: winner.moduleId,
+            label: itemDisplayLabel(winner),
+            sourceDevices: [...sourceDevices, "Supabase (nube actual)"],
+            disposition: "CONFLICT",
+            reason: "Difiere del registro actualmente almacenado en Supabase; requiere revisión manual.",
+            selectable: false,
+            payload: winner.payload,
+          });
+        }
+      } else {
+        uniqueReadyToImport.push(winner);
+        pushModuleItem({
+          key: k,
+          clientId: winner.clientId,
+          moduleId: winner.moduleId,
+          label: itemDisplayLabel(winner),
+          sourceDevices,
+          disposition: "IMPORT_NEW",
+          reason: winner.moduleId === "gym"
+            ? "Registro local de Gimnasio ausente en Supabase; listo para importar si lo seleccionas."
+            : "Registro ausente en la nube; disponible para selección individual.",
+          selectable: true,
+          payload: winner.payload,
+        });
+      }
     } else {
       conflictsRequiringDecision.push({
         clientId: group[0].clientId,
@@ -204,10 +336,51 @@ export function previewHistoricalBackupReconciliation(params: {
           payload: v.payload,
         })),
       });
+      pushModuleItem({
+        key: k,
+        clientId: group[0].clientId,
+        moduleId: group[0].moduleId,
+        label: itemDisplayLabel(group[0]),
+        sourceDevices,
+        disposition: "CONFLICT",
+        reason: "Dos o más dispositivos tienen versiones distintas del mismo ID; requiere decisión manual.",
+        selectable: false,
+        payload: group[0].payload,
+      });
     }
   }
 
-  const knownIds = new Set(uniqueReadyToImport.map((item) => item.clientId));
+  for (const blocked of blockedByTombstone) {
+    pushModuleItem({
+      key: `${blocked.moduleId}::${blocked.clientId}`,
+      clientId: blocked.clientId,
+      moduleId: blocked.moduleId,
+      label: blocked.clientId,
+      sourceDevices: [],
+      disposition: "REJECTED_TOMBSTONE",
+      reason: `Bloqueado por baja previa (${blocked.tombstoneState}); no se resucita automáticamente.`,
+      selectable: false,
+    });
+  }
+
+  const gymMissingFromRemote = uniqueReadyToImport.filter((item) => item.moduleId === "gym");
+
+  const moduleSummaries: ModuleReconciliationSummary[] = [...moduleItemsMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([moduleId, items]) => ({
+      moduleId,
+      totalEvaluated: items.length,
+      importNewCount: items.filter((i) => i.disposition === "IMPORT_NEW").length,
+      keepExistingCount: items.filter((i) => i.disposition === "KEEP_EXISTING").length,
+      conflictCount: items.filter((i) => i.disposition === "CONFLICT").length,
+      rejectedCount: items.filter((i) => i.disposition === "REJECTED_TOMBSTONE").length,
+      items,
+    }));
+
+  const knownIds = new Set([
+    ...uniqueReadyToImport.map((item) => item.clientId),
+    ...alreadyInRemote.map((item) => item.clientId),
+  ]);
   const dependencyChecks = uniqueReadyToImport.flatMap((item) => {
     const references = [item.payload.projectId, item.payload.project_id, item.payload.linkedProjectId,
       item.payload.sessionId, item.payload.session_id].filter((value): value is string => typeof value === "string" && value.length > 0);
@@ -228,10 +401,45 @@ export function previewHistoricalBackupReconciliation(params: {
     rejectedBundles,
     acceptedDevices,
     uniqueReadyToImport,
+    alreadyInRemote,
+    gymMissingFromRemote,
     exactDuplicatesCollapsed,
     conflictsRequiringDecision,
     blockedByTombstone,
     dependencyChecks,
     financialChecks,
+    moduleSummaries,
+  };
+}
+
+/** Construye el plan selectivo (Dry-Run) distinguiendo exactamente qué se importará, conservará o rechazará. */
+export function buildSelectiveRecoveryPlan(
+  report: HistoricalReconciliationDryRunReport,
+  selectedKeys: Iterable<string>
+): SelectiveRecoveryPlan {
+  const selected = new Set(selectedKeys);
+  const toImport: ModuleReconciliationItem[] = [];
+  const toKeep: ModuleReconciliationItem[] = [];
+  const toReject: ModuleReconciliationItem[] = [];
+
+  for (const mod of report.moduleSummaries) {
+    for (const item of mod.items) {
+      if (item.disposition === "IMPORT_NEW") {
+        if (selected.has(item.key)) toImport.push(item);
+        else toKeep.push({ ...item, reason: "Omitido por el propietario en la selección manual." });
+      } else if (item.disposition === "KEEP_EXISTING") {
+        toKeep.push(item);
+      } else {
+        toReject.push(item);
+      }
+    }
+  }
+
+  return {
+    dryRun: true,
+    approvalRequired: true,
+    toImport,
+    toKeep,
+    toReject,
   };
 }
