@@ -230,3 +230,22 @@ export class LibraryBooksLifecycleStore {
     return [...this.books.values()].filter((b) => b.ownerId === ownerId && b.state === state);
   }
 }
+
+/** Detecta posibles libros duplicados (mismo título+autor normalizado) sin fusionarlos automáticamente. */
+export function detectDuplicateBooks(
+  books: Array<{ clientId: string; title: string; author: string }>
+): Array<{ signature: string; clientIds: string[]; title: string; author: string }> {
+  const bySig = new Map<string, { clientIds: string[]; title: string; author: string }>();
+  for (const b of books) {
+    const normTitle = b.title.trim().toLowerCase().replace(/\s+/g, " ");
+    const normAuthor = b.author.trim().toLowerCase().replace(/\s+/g, " ");
+    if (!normTitle) continue;
+    const sig = `${normTitle}::${normAuthor}`;
+    const existing = bySig.get(sig);
+    if (existing) existing.clientIds.push(b.clientId);
+    else bySig.set(sig, { clientIds: [b.clientId], title: b.title.trim(), author: b.author.trim() });
+  }
+  return [...bySig.entries()]
+    .filter(([, v]) => v.clientIds.length > 1)
+    .map(([signature, v]) => ({ signature, ...v }));
+}

@@ -6,8 +6,8 @@
  * sin duplicar el motor de sincronización.
  */
 import { DurableSyncQueue } from "../core/sync-queue.ts";
-import type { SyncLockProvider } from "../core/locks.ts";
-import type { SyncOpStore } from "../core/storage.ts";
+import { createBestLockProvider, type SyncLockProvider } from "../core/locks.ts";
+import { createBestSyncStore, type SyncOpStore } from "../core/storage.ts";
 import {
   TransportError,
   type EntityAdapter,
@@ -321,4 +321,79 @@ export class UniversalDomainSyncController<T extends Record<string, unknown> = R
   async getSyncStatusSummary(): Promise<SyncStatusSummary> {
     return this.queue.getStatus(this.isOnline());
   }
+}
+
+export function createBrowserDomainTransport(fetchFn: typeof fetch = fetch): UniversalDomainTransport {
+  return {
+    async push(domain, records) {
+      const res = await fetchFn("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain, records }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        throw new TransportError("Sesión no autorizada para sincronizar.", false);
+      }
+      if (!res.ok) {
+        throw new TransportError(`Error temporal del servidor (${res.status}).`, true);
+      }
+      const data = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        synced?: boolean;
+        migrationPending?: boolean;
+        syncDisabled?: boolean;
+        appliedClientIds?: string[];
+        serverVersions?: Record<string, number>;
+        conflicts?: Array<{ clientId: string; reason: string; remoteRecord?: SyncRecordEnvelope }>;
+        notice?: string;
+      } | null;
+      if (!data || !data.success) throw new TransportError("Respuesta inválida del servidor.", true);
+      if (data.migrationPending || data.syncDisabled) {
+        throw new TransportError(data.notice || "Sincronización en nube pausada.", true);
+      }
+      return {
+        synced: Boolean(data.synced),
+        appliedClientIds: Array.isArray(data.appliedClientIds) ? data.appliedClientIds : [],
+        serverVersions: data.serverVersions ?? {},
+        conflicts: Array.isArray(data.conflicts) ? data.conflicts : [],
+      };
+    },
+    async pull(domain, view, cursor) {
+      const params = new URLSearchParams({ domain, view });
+      if (cursor) params.set("cursor", cursor);
+      const res = await fetchFn(`/api/sync?${params.toString()}`, { cache: "no-store" });
+      if (!res.ok) return { synced: false, records: [], nextCursor: null };
+      const data = (await res.json().catch(() => null)) as {
+        synced?: boolean;
+        records?: SyncRecordEnvelope[];
+        nextCursor?: string | null;
+      } | null;
+      if (!data?.synced || !Array.isArray(data.records)) {
+        return { synced: false, records: [], nextCursor: null };
+      }
+      return { synced: true, records: data.records, nextCursor: data.nextCursor ?? null };
+    },
+  };
+}
+
+export async function createBrowserDomainController<T extends Record<string, unknown>>(
+  ownerId: string,
+  domain: ReleaseBDomain,
+  kv?: KeyValueStore
+): Promise<UniversalDomainSyncController<T>> {
+  const nav = typeof navigator !== "undefined" ? navigator : undefined;
+  const locks = createBestLockProvider(nav as Parameters<typeof createBestLockProvider>[0]);
+  const idb = typeof indexedDB !== "undefined" ? indexedDB : undefined;
+  const store = await createBestSyncStore({ indexedDB: idb, kv, locks });
+  const ctrl = new UniversalDomainSyncController<T>({
+    ownerId,
+    domain,
+    store,
+    cacheKv: kv,
+    locks,
+    transport: createBrowserDomainTransport(),
+    isOnline: () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
+  });
+  ctrl.hydrateLocalCache();
+  return ctrl;
 }

@@ -2,9 +2,8 @@
 
 /**
  * Conector real de Papelera Global para DeviceHubModal.
- * Reutiliza `GymTrashCenter` + `createBrowserGymSyncController` (datos reales del propietario;
- * cero elementos ficticios). Se ampliará automáticamente al conectar los adaptadores remotos
- * de Proyectos y Biblioteca tras certificar QA.
+ * Reutiliza `GymTrashCenter` + `UniversalDomainSyncController` para mostrar y restaurar
+ * bajas lógicas reales de Gimnasio, Proyectos, Tareas y Biblioteca (cero datos ficticios).
  */
 import React, { useEffect, useRef, useState } from "react";
 import { GymTrashCenter } from "@/components/sanctuary/gym-trash-center";
@@ -14,22 +13,63 @@ import {
   type GymSyncController,
   type GymSyncSnapshot,
 } from "@/lib/sync/adapters/gym-pilot";
+import {
+  createBrowserDomainController,
+  type DomainSyncedEntity,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
+import type { ReleaseBDomain } from "@/lib/sync/server/universal-sync-server";
+
+const BLOCK1_LABELS: Record<ReleaseBDomain, string> = {
+  work_projects: "Proyecto",
+  work_tasks: "Tarea",
+  reading_books: "Libro",
+};
 
 export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {
   const controllerRef = useRef<GymSyncController | null>(null);
+  const block1Refs = useRef<Partial<Record<ReleaseBDomain, UniversalDomainSyncController>>>({});
   const [snapshot, setSnapshot] = useState<GymSyncSnapshot | null>(null);
+  const [block1Trash, setBlock1Trash] = useState<DomainSyncedEntity[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  const refreshBlock1Trash = () => {
+    const items: DomainSyncedEntity[] = [];
+    for (const domain of ["work_projects", "work_tasks", "reading_books"] as ReleaseBDomain[]) {
+      const ctrl = block1Refs.current[domain];
+      if (ctrl) items.push(...ctrl.listTrash());
+    }
+    setBlock1Trash(items);
+  };
 
   useEffect(() => {
     if (!ownerId) return;
     let cancelled = false;
     (async () => {
       try {
-        const ctrl = await createBrowserGymSyncController(ownerId, safeLocalStorage);
+        const [ctrl, projCtrl, taskCtrl, bookCtrl] = await Promise.all([
+          createBrowserGymSyncController(ownerId, safeLocalStorage),
+          createBrowserDomainController(ownerId, "work_projects", safeLocalStorage),
+          createBrowserDomainController(ownerId, "work_tasks", safeLocalStorage),
+          createBrowserDomainController(ownerId, "reading_books", safeLocalStorage),
+        ]);
         if (cancelled) return;
         controllerRef.current = ctrl;
-        const snap = await ctrl.hydrateFromCloud();
-        if (!cancelled) setSnapshot(snap);
+        block1Refs.current = {
+          work_projects: projCtrl,
+          work_tasks: taskCtrl,
+          reading_books: bookCtrl,
+        };
+        const [snap] = await Promise.all([
+          ctrl.hydrateFromCloud(),
+          projCtrl.pullFromCloud(),
+          taskCtrl.pullFromCloud(),
+          bookCtrl.pullFromCloud(),
+        ]);
+        if (!cancelled) {
+          setSnapshot(snap);
+          refreshBlock1Trash();
+        }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : "No se pudo cargar la papelera.");
       }
@@ -59,11 +99,55 @@ export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {
     );
   }
 
+  async function handleRestoreBlock1(item: DomainSyncedEntity) {
+    const ctrl = block1Refs.current[item.domain];
+    if (!ctrl) return;
+    await ctrl.restore(item.clientId);
+    refreshBlock1Trash();
+  }
+
   return (
-    <GymTrashCenter
-      controller={controllerRef.current}
-      snapshot={snapshot}
-      onSnapshot={setSnapshot}
-    />
+    <div className="space-y-4">
+      <GymTrashCenter
+        controller={controllerRef.current}
+        snapshot={snapshot}
+        onSnapshot={setSnapshot}
+      />
+      <section
+        className="rounded-2xl border-2 border-[#3A2E2B]/30 bg-[#FAF6EE] p-4 text-xs space-y-2"
+        data-testid="global-trash-block1"
+      >
+        <h5 className="font-black text-[#3A2E2B]">
+          Papelera de Proyectos, Tareas y Biblioteca ({block1Trash.length})
+        </h5>
+        {block1Trash.length === 0 ? (
+          <p className="text-[#6B5A4E]">Sin bajas lógicas en Proyectos, Tareas o Biblioteca.</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {block1Trash.map((item) => {
+              const title = String(item.payload.name ?? item.payload.title ?? item.clientId);
+              return (
+                <li
+                  key={`${item.domain}::${item.clientId}`}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#3A2E2B]/20 bg-white px-3 py-1.5"
+                >
+                  <span>
+                    <strong>[{BLOCK1_LABELS[item.domain]}]</strong> {title}{" "}
+                    <span className="text-[10px] text-[#795548]">(v{item.version})</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="underline font-bold text-[#1B5E20]"
+                    onClick={() => void handleRestoreBlock1(item)}
+                  >
+                    Restaurar
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
   );
 }

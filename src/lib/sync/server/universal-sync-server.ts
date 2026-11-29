@@ -80,25 +80,37 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
       methodology: ["none", "scrum", "kanban", "lean"].includes(String(raw.methodology))
         ? String(raw.methodology)
         : "kanban",
-      currentStage: String(raw.currentStage ?? "En progreso").slice(0, 80),
+      currentStage: String(raw.currentStage ?? raw.current_stage ?? "En progreso").slice(0, 80),
       status: ["active", "completed", "on_hold", "archived"].includes(String(raw.status))
         ? String(raw.status)
         : "active",
-      workScope: raw.workScope === "personal" ? "personal" : "professional",
+      workScope: (raw.workScope ?? raw.work_scope) === "personal" ? "personal" : "professional",
+      dueDate: typeof (raw.dueDate ?? raw.due_date) === "string" ? String(raw.dueDate ?? raw.due_date).slice(0, 40) : null,
+      progressPercent: Math.max(0, Math.min(100, Math.floor(Number(raw.progressPercent ?? raw.progress_percent) || 0))),
     };
   }
   if (domain === "work_tasks") {
+    const status = ["todo", "in_progress", "done"].includes(String(raw.status ?? raw.stage))
+      ? String(raw.status ?? raw.stage)
+      : "todo";
     return {
-      projectId: String(raw.projectId ?? "").trim().slice(0, 120),
+      projectId: String(raw.projectId ?? raw.project_client_id ?? "").trim().slice(0, 120),
       title: String(raw.title ?? "Tarea").trim().slice(0, 200) || "Tarea",
-      status: ["todo", "in_progress", "done"].includes(String(raw.status)) ? String(raw.status) : "todo",
+      description: String(raw.description ?? "").slice(0, 800),
+      status,
       priority: ["low", "medium", "high"].includes(String(raw.priority)) ? String(raw.priority) : "medium",
+      dueDate: typeof (raw.dueDate ?? raw.due_date) === "string" ? String(raw.dueDate ?? raw.due_date).slice(0, 40) : null,
+      isCompleted: typeof (raw.isCompleted ?? raw.is_completed) === "boolean"
+        ? Boolean(raw.isCompleted ?? raw.is_completed)
+        : status === "done",
     };
   }
   // reading_books
-  const totalPages = Math.max(0, Math.min(50000, Math.floor(Number(raw.totalPages) || 0)));
-  const pagesRead = Math.max(0, Math.min(totalPages || 50000, Math.floor(Number(raw.pagesRead) || 0)));
-  const rawNotes = Array.isArray(raw.readingNotes) ? raw.readingNotes.slice(0, 200) : [];
+  const totalPages = Math.max(0, Math.min(50000, Math.floor(Number(raw.totalPages ?? raw.total_pages) || 0)));
+  const pagesRead = Math.max(0, Math.min(totalPages || 50000, Math.floor(Number(raw.pagesRead ?? raw.pages_read) || 0)));
+  const rawNotes = Array.isArray(raw.readingNotes ?? raw.reading_notes)
+    ? ((raw.readingNotes ?? raw.reading_notes) as unknown[]).slice(0, 200)
+    : [];
   const readingNotes = rawNotes
     .filter((n): n is Record<string, unknown> => Boolean(n && typeof n === "object"))
     .map((n) => ({
@@ -110,6 +122,7 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
   return {
     title: String(raw.title ?? "Libro").trim().slice(0, 200) || "Libro",
     author: String(raw.author ?? "").trim().slice(0, 160),
+    category: String(raw.category ?? "General").trim().slice(0, 80) || "General",
     totalPages,
     pagesRead,
     status: ["wishlist", "reading", "finished", "archived"].includes(String(raw.status))
@@ -160,11 +173,19 @@ export async function applyUniversalSyncRecords(
         updatedAt: nowIso(),
         lastAction: isDelete ? "delete" : "create",
       };
-      const ins = await store.insertNew(row);
-      if (ins.inserted) {
-        applied.push(clientId);
-        serverVersions[clientId] = 1;
-        continue;
+      try {
+        const ins = await store.insertNew(row);
+        if (ins.inserted) {
+          applied.push(clientId);
+          serverVersions[clientId] = 1;
+          continue;
+        }
+      } catch (err) {
+        if (err instanceof UniversalStoreError && err.code === "23503") {
+          conflicts.push({ clientId, reason: err.message });
+          continue;
+        }
+        throw err;
       }
       // Ya existe: comprobar replay idempotente vs conflicto concurrente
       const existing = await store.getByClientId(ownerId, domain, clientId);
@@ -221,14 +242,23 @@ export async function applyUniversalSyncRecords(
       lastAction: isDelete ? "delete" : isRestore ? "restore" : "edit",
     };
 
-    const upd = await store.updateCas({
-      ownerId,
-      domain,
-      clientId,
-      expectedVersion: expected,
-      nextRow,
-      requireDeleted: isRestore,
-    });
+    let upd: { updated: boolean };
+    try {
+      upd = await store.updateCas({
+        ownerId,
+        domain,
+        clientId,
+        expectedVersion: expected,
+        nextRow,
+        requireDeleted: isRestore,
+      });
+    } catch (err) {
+      if (err instanceof UniversalStoreError && err.code === "23503") {
+        conflicts.push({ clientId, reason: err.message, remoteRecord: toEnvelope(existing) });
+        continue;
+      }
+      throw err;
+    }
     if (upd.updated) {
       applied.push(clientId);
       serverVersions[clientId] = expected + 1;
@@ -311,4 +341,185 @@ export class InMemoryUniversalSyncStore implements UniversalSyncStore {
       nextCursor: hasMore && last ? `${last.updatedAt}|${last.clientId}` : null,
     };
   }
+}
+
+export class UniversalStoreError extends Error {
+  code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = "UniversalStoreError";
+    this.code = code;
+  }
+}
+
+const DOMAIN_META: Record<ReleaseBDomain, { table: string; rpc: string; searchCol: string }> = {
+  work_projects: { table: "work_projects", rpc: "apply_work_project", searchCol: "name" },
+  work_tasks: { table: "work_project_tasks", rpc: "apply_work_task", searchCol: "title" },
+  reading_books: { table: "reading_books", rpc: "apply_reading_book", searchCol: "title" },
+};
+
+function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): UniversalStoredRow {
+  const payload = sanitizeDomainPayload(domain, row);
+  return {
+    ownerId,
+    domain,
+    clientId: String(row.client_id ?? row.id ?? ""),
+    version: Math.max(1, Number(row.version ?? 1)),
+    payload,
+    payloadHash: computePayloadHash(payload),
+    deletedAt: typeof row.deleted_at === "string" ? row.deleted_at : null,
+    updatedAt: typeof row.updated_at === "string" ? row.updated_at : new Date().toISOString(),
+    lastAction: (["create", "edit", "delete", "restore"].includes(String(row.last_action))
+      ? String(row.last_action)
+      : "edit") as UniversalStoredRow["lastAction"],
+  };
+}
+
+export function universalRowToEnvelope(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): SyncRecordEnvelope {
+  const stored = dbRowToStored(domain, ownerId, row);
+  return {
+    clientId: stored.clientId,
+    remoteId: typeof row.id === "string" ? row.id : undefined,
+    ownerId: stored.ownerId,
+    domain: stored.domain as SyncRecordEnvelope["domain"],
+    version: stored.version,
+    updatedAt: stored.updatedAt,
+    deletedAt: stored.deletedAt,
+    payload: stored.payload,
+  };
+}
+
+function payloadToRpcFields(domain: ReleaseBDomain, payload: Record<string, unknown>, deletedAt: string | null): Record<string, unknown> {
+  if (domain === "work_projects") {
+    return {
+      name: payload.name,
+      description: payload.description,
+      methodology: payload.methodology,
+      current_stage: payload.currentStage,
+      status: payload.status,
+      work_scope: payload.workScope,
+      due_date: payload.dueDate ?? null,
+      progress_percent: payload.progressPercent ?? 0,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "work_tasks") {
+    return {
+      project_client_id: payload.projectId,
+      title: payload.title,
+      description: payload.description ?? "",
+      stage: payload.status,
+      priority: payload.priority,
+      due_date: payload.dueDate ?? null,
+      is_completed: payload.isCompleted ?? payload.status === "done",
+      deleted_at: deletedAt,
+    };
+  }
+  return {
+    title: payload.title,
+    author: payload.author,
+    category: payload.category ?? "General",
+    total_pages: payload.totalPages ?? 0,
+    pages_read: payload.pagesRead ?? 0,
+    status: payload.status ?? "reading",
+    reading_notes: payload.readingNotes ?? [],
+    deleted_at: deletedAt,
+  };
+}
+
+interface SupabaseQueryLike {
+  select(cols: string): SupabaseQueryLike;
+  eq(col: string, val: unknown): SupabaseQueryLike;
+  is(col: string, val: null): SupabaseQueryLike;
+  not(col: string, op: string, val: null): SupabaseQueryLike;
+  order(col: string, opts: { ascending: boolean }): SupabaseQueryLike;
+  limit(n: number): SupabaseQueryLike;
+  or(expr: string): SupabaseQueryLike;
+  maybeSingle(): Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
+  then: Promise<{ data: unknown; error: { code?: string; message?: string } | null }>["then"];
+}
+
+export interface SupabaseLikeClient {
+  from(table: string): SupabaseQueryLike;
+  rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
+}
+
+export function createSupabaseUniversalStore(db: SupabaseLikeClient): UniversalSyncStore {
+  return {
+    async getByClientId(ownerId, domain, clientId) {
+      const { table } = DOMAIN_META[domain];
+      const { data, error } = await db
+        .from(table)
+        .select("*")
+        .eq("user_id", ownerId)
+        .eq("client_id", clientId)
+        .maybeSingle();
+      if (error) throw new UniversalStoreError(error.message ?? "Error de lectura", error.code);
+      if (!data) return null;
+      return dbRowToStored(domain, ownerId, data as Record<string, unknown>);
+    },
+
+    async insertNew(row) {
+      const { rpc } = DOMAIN_META[row.domain];
+      const { data, error } = await db.rpc(rpc, {
+        p_owner: row.ownerId,
+        p_client_id: row.clientId,
+        p_expected: null,
+        p_action: row.lastAction,
+        p_fields: payloadToRpcFields(row.domain, row.payload, row.deletedAt),
+      });
+      if (error) {
+        if (error.code === "23503") {
+          throw new UniversalStoreError(error.message ?? "Dependencia o proyecto padre inválido.", "23503");
+        }
+        throw new UniversalStoreError(error.message ?? "Error en RPC de creación", error.code);
+      }
+      return { inserted: Number(data) > 0 };
+    },
+
+    async updateCas({ ownerId, domain, clientId, expectedVersion, nextRow }) {
+      const { rpc } = DOMAIN_META[domain];
+      const { data, error } = await db.rpc(rpc, {
+        p_owner: ownerId,
+        p_client_id: clientId,
+        p_expected: expectedVersion,
+        p_action: nextRow.lastAction,
+        p_fields: payloadToRpcFields(domain, nextRow.payload, nextRow.deletedAt),
+      });
+      if (error) {
+        if (error.code === "23503") {
+          throw new UniversalStoreError(error.message ?? "Dependencia activa impide esta operación.", "23503");
+        }
+        throw new UniversalStoreError(error.message ?? "Error en RPC CAS", error.code);
+      }
+      return { updated: Number(data) > 0 };
+    },
+
+    async listPage({ ownerId, domain, view, limit = 100, cursor }) {
+      const { table } = DOMAIN_META[domain];
+      const size = Math.max(1, Math.min(100, limit));
+      const col = view === "trash" ? "deleted_at" : "updated_at";
+      let query = db
+        .from(table)
+        .select("*")
+        .eq("user_id", ownerId);
+      query = view === "trash" ? query.not("deleted_at", "is", null) : query.is("deleted_at", null);
+      query = query.order(col, { ascending: false }).order("id", { ascending: false }).limit(size + 1);
+      if (cursor) {
+        const [date, id] = cursor.split("|");
+        if (date && id) {
+          query = query.or(`${col}.lt.${date},and(${col}.eq.${date},id.lt.${id})`);
+        }
+      }
+      const { data, error } = await query;
+      if (error || !data) throw new UniversalStoreError(error?.message ?? "Error listando registros", error?.code);
+      const rows = data as Array<Record<string, unknown>>;
+      const page = rows.slice(0, size);
+      const last = page.at(-1);
+      return {
+        records: page.map((r) => dbRowToStored(domain, ownerId, r)),
+        nextCursor: rows.length > size && last?.[col] && last?.id ? `${last[col]}|${last.id}` : null,
+      };
+    },
+  };
 }
