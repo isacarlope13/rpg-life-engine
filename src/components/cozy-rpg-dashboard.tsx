@@ -207,13 +207,11 @@ export function CozyRpgDashboard() {
     fetchState();
   }, [fetchState]);
 
-  // Inicialización de Service Worker y persistencia de notas
+  // Inicialización de Service Worker y detección inicial de red (offlineQueueCount se sincroniza en el efecto dependiente de state?.user?.id)
   useEffect(() => {
     registerServiceWorker();
     if (typeof window !== "undefined") {
       setIsOffline(!navigator.onLine);
-      setOfflineQueueCount(getOfflineQueue(state?.user?.id).length);
-
     }
   }, []);
 
