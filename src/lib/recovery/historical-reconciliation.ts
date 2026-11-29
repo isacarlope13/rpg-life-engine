@@ -13,8 +13,8 @@
  *  - Protege tombstones: jamás propone resucitar entidades eliminadas/purgadas.
  *  - Exige aprobación explícita del propietario (`approvalRequired: true`).
  */
-import { computePayloadHash } from "../universal-sync-engine.ts";
-import { guardBackupImportAgainstTombstones, type LifecycleRecord } from "../lifecycle/entity-lifecycle.ts";
+import { computePayloadHash } from "../sync/universal-sync-engine.ts";
+import { guardBackupImportAgainstTombstones, type LifecycleRecord } from "../sync/lifecycle/entity-lifecycle.ts";
 
 export interface HistoricalBackupEntryInput {
   moduleId: string;
