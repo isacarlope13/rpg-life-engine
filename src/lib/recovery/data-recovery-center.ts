@@ -30,7 +30,8 @@ export type RecoveryModuleId =
   | "calendar"
   | "world_and_village_prefs"
   | "residents"
-  | "skill_resources";
+  | "skill_resources"
+  | "finance_accounts";
 
 export type RecoveryConflictDecision = "keep_local" | "keep_remote" | "skip";
 
@@ -65,18 +66,30 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
   },
   {
     moduleId: "filet_studio",
-    label: "Filet Crochet Studio (Workspace)",
-    prefixes: ["oakhaven_filet_studio_"],
+    label: "Filet Crochet Studio (Workspace y Sync)",
+    exactKeys: ["oakhaven_crochet_patterns_local_backup_v1"],
+    prefixes: [
+      "oakhaven_filet_studio_",
+      "oakhaven_atelier_filet_studio_v1_",
+      "oakhaven_filet_sync_v1_",
+      "oakhaven_atelier_row_draft_v1_",
+    ],
   },
   {
     moduleId: "filet_historical_docs",
     label: "Filet — Documentos históricos digitalizados",
-    prefixes: ["oakhaven_filet_historical_docs_"],
+    prefixes: [
+      "oakhaven_filet_historical_docs_",
+      "oakhaven_atelier_historical_docs_v1_",
+    ],
   },
   {
     moduleId: "filet_guided",
     label: "Filet — Progreso guiado",
-    prefixes: ["oakhaven_filet_guided_progress_"],
+    prefixes: [
+      "oakhaven_filet_guided_progress_",
+      "oakhaven_atelier_filet_guided_v1_",
+    ],
   },
   {
     moduleId: "atelier_patterns",
@@ -86,13 +99,26 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
   {
     moduleId: "ink_notebooks",
     label: "OakHaven Ink (Cuadernos S Pen)",
+    exactKeys: ["oakhaven_ink_notebook_v1"],
     prefixes: ["oakhaven_ink_notebook_"],
   },
   {
     moduleId: "notes_and_journal",
-    label: "Notas personales, Diario y Cubos Rubik",
-    exactKeys: ["rpg_journal_history", "rpg_session_notes_general"],
-    prefixes: ["rpg_session_notes_", "rpg_cube_notebook_", "oakhaven_notes_"],
+    label: "Notas personales, Diario, Sesiones y Cubos Rubik",
+    exactKeys: [
+      "rpg_journal_history",
+      "rpg_session_notes_general",
+      "rpg_session_intelligence_history",
+      "rpg_offline_queue_v1",
+    ],
+    prefixes: [
+      "rpg_session_notes_",
+      "rpg_cube_notebook_",
+      "oakhaven_notes_",
+      "cozy_oakhaven_notes_v2_",
+      "rpg_universal_sessions_history_v5_",
+      "oakhaven_sync_queue_v1_",
+    ],
   },
   {
     moduleId: "calendar",
@@ -106,18 +132,43 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
       "oakhaven_custom_building_positions_v1",
       "oakhaven_bento_layout",
       "oakhaven_disabled_ai_skills_v1",
+      "oakhaven_village_camera_v4",
+      "oakhaven_weather_pref",
+      "oakhaven_ambient_motion_v5",
+      "oakhaven_sound_muted_pref",
+      "cozy_soundscape_preset",
+      "cozy_soundscape_vol",
     ],
-    prefixes: ["oakhaven_world_config_", "oakhaven_village_progression_"],
+    prefixes: [
+      "oakhaven_world_config_",
+      "oakhaven_village_progression_",
+      "rpg_village_progression_",
+    ],
   },
   {
     moduleId: "residents",
     label: "Residentes Cozy (Diario y ajustes)",
-    prefixes: ["oakhaven_resident_settings_", "oakhaven_resident_journal_"],
+    prefixes: [
+      "oakhaven_resident_settings_",
+      "oakhaven_resident_journal_",
+      "rpg_resident_settings_",
+      "rpg_resident_journal_",
+    ],
   },
   {
     moduleId: "skill_resources",
-    label: "Recursos locales de habilidades",
-    prefixes: ["oakhaven_skill_resources_", "oakhaven_building_library_"],
+    label: "Biblioteca privada y recursos locales de habilidades",
+    prefixes: [
+      "oakhaven_skill_resources_",
+      "oakhaven_building_library_",
+      "oakhaven_private_library_v2_",
+      "rpg_skill_resources_v4_",
+    ],
+  },
+  {
+    moduleId: "finance_accounts",
+    label: "Cuentas financieras funcionales (sin credenciales)",
+    exactKeys: ["oakhaven_bank_accounts_v1"],
   },
 ];
 
@@ -138,6 +189,29 @@ const FORBIDDEN_SECRET_PATTERNS = [
 
 export function isForbiddenSecretKey(key: string): boolean {
   return FORBIDDEN_SECRET_PATTERNS.some((rx) => rx.test(key));
+}
+
+/** Elimina recursivamente campos sensibles anidados (p. ej. en colas offline) y filtra ownerId ajeno. */
+export function sanitizeExportPayload(value: unknown, expectedOwnerId?: string, depth = 0): unknown {
+  if (depth > 12 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => {
+        if (!expectedOwnerId || !item || typeof item !== "object") return true;
+        const owner = (item as Record<string, unknown>).ownerId;
+        return typeof owner !== "string" || owner === expectedOwnerId;
+      })
+      .map((item) => sanitizeExportPayload(item, expectedOwnerId, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isForbiddenSecretKey(k)) continue;
+      out[k] = sanitizeExportPayload(v, expectedOwnerId, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }
 
 export function matchAllowlistRule(key: string): AllowlistRule | null {
@@ -232,6 +306,9 @@ export function inventoryLocalRecoveryData(
     } catch {
       // Texto plano permitido (ej. notas de sesión)
     }
+    if (key === "rpg_offline_queue_v1" || key.startsWith("oakhaven_sync_queue_v1_")) {
+      parsed = sanitizeExportPayload(parsed);
+    }
     if (containsForbiddenSecretField(parsed)) {
       totalExcludedKeys += 1;
       continue;
@@ -313,6 +390,7 @@ export async function exportLocalRecoveryBundle(params: {
   deviceId: string;
   deviceLabel?: string;
   platform?: "windows" | "ios" | "android" | "other";
+  expectedOwnerId?: string;
   nowIso?: string;
 }): Promise<OakHavenLocalRecoveryBundle> {
   const entries: RecoveryBundleEntry[] = [];
@@ -337,6 +415,13 @@ export async function exportLocalRecoveryBundle(params: {
       payload = JSON.parse(raw);
     } catch {
       // Texto plano permitido
+    }
+    const isOfflineQueueKey = key === "rpg_offline_queue_v1" || key.startsWith("oakhaven_sync_queue_v1_");
+    if (isOfflineQueueKey) {
+      if (params.expectedOwnerId && key.startsWith("oakhaven_sync_queue_v1_") && !key.endsWith(`_${encodeURIComponent(params.expectedOwnerId)}`)) {
+        continue;
+      }
+      payload = sanitizeExportPayload(payload, params.expectedOwnerId);
     }
     if (containsForbiddenSecretField(payload)) continue;
     const bytes = new TextEncoder().encode(raw).byteLength;
