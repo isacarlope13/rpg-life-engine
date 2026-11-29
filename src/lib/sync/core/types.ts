@@ -13,7 +13,7 @@ export type { SyncEntityDomain, SyncRecordEnvelope, SyncStatusLabel };
 export type SyncOpKind = "upsert" | "delete";
 
 /** Estados persistentes reales de una operación pendiente (las sincronizadas se eliminan). */
-export type SyncOpState = "PENDING" | "RETRY_WAIT" | "CONFLICT" | "FAILED_PERMANENT";
+export type SyncOpState = "PENDING" | "IN_FLIGHT" | "RETRY_WAIT" | "CONFLICT" | "FAILED_PERMANENT";
 
 export interface SyncOperation {
   idempotencyKey: string;
@@ -26,6 +26,8 @@ export interface SyncOperation {
   attempts: number;
   enqueuedAt: string;
   nextAttemptAt: number;
+  /** Concesión de envío: si expira (pestaña cerrada/crash) la op vuelve a PENDING y se reenvía (idempotente). */
+  leaseUntil?: number;
   state: SyncOpState;
   lastError?: string;
   conflict?: { reason: string; remoteRecord?: SyncRecordEnvelope };
@@ -70,6 +72,8 @@ export interface EntityAdapter {
 
 export interface SyncStatusSummary {
   label: SyncStatusLabel;
+  /** Operaciones con envío en curso (estado visible "Sincronizando"). */
+  inFlight: number;
   pending: number;
   retrying: number;
   conflicts: number;
@@ -84,4 +88,6 @@ export interface FlushReport {
   retryScheduled: number;
   failed: number;
   skippedOffline: boolean;
+  /** Otra pestaña/instancia ya está sincronizando este propietario. */
+  skippedLocked: boolean;
 }

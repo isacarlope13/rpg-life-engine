@@ -7,6 +7,12 @@ import {
   type SyncRecordEnvelope,
 } from "@/lib/sync/universal-sync-engine";
 import {
+  applyGymSyncRecords,
+  createSupabaseGymStore,
+  gymRowToEnvelope,
+  GymStoreError,
+} from "@/lib/sync/server/gym-sync-server";
+import {
   listLocalSyncedRecords,
   upsertLocalSyncedRecord,
 } from "@/lib/sync/local-sync-memory";
@@ -95,7 +101,10 @@ export async function GET(req: Request) {
     synced: true,
     status: "SINCRONIZADO",
     domain,
-    records: data || [],
+    records:
+      domain === "gym_sets"
+        ? ((data || []) as Parameters<typeof gymRowToEnvelope>[1][]).map((row) => gymRowToEnvelope(userId, row))
+        : data || [],
   });
 }
 
@@ -191,87 +200,39 @@ export async function POST(req: Request) {
 
   // Modo Supabase: Compare-And-Swap (CAS) atómico por (user_id, client_id, version) — cero pérdidas silenciosas
   if (domain === "gym_sets") {
-    let appliedCount = 0;
-    const conflicts: Array<{ clientId: string; expectedVersion: number; reason: string }> = [];
-
-    for (const r of cleanRecords) {
-      const cid = r.clientId.slice(0, 120);
-      const expectedVersion = (r as SyncRecordEnvelope & { expectedVersion?: number }).expectedVersion;
-      const baseFields = {
-        session_id: r.payload.sessionId ? String(r.payload.sessionId).slice(0, 120) : null,
-        exercise_name: String(r.payload.exerciseName || "Ejercicio").slice(0, 160),
-        set_number: Math.max(1, Math.min(100, Math.floor(Number(r.payload.setNumber) || 1))),
-        reps: Math.max(0, Math.min(1000, Math.floor(Number(r.payload.reps) || 0))),
-        weight_kg: Math.max(0, Math.min(1500, Number(r.payload.weightKg) || 0)),
-        rpe: Math.max(1, Math.min(10, Number(r.payload.rpe) || 7)),
-        completed: Boolean(r.payload.completed),
-        deleted_at: r.deletedAt || null,
-      };
-
-      if (typeof expectedVersion === "number" && expectedVersion >= 1) {
-        const { data: updated, error: updErr } = await db
-          .from("gym_workout_sets")
-          .update({ ...baseFields, version: expectedVersion + 1 })
-          .eq("user_id", userId)
-          .eq("client_id", cid)
-          .eq("version", expectedVersion)
-          .select("client_id, version");
-
-        if (updErr) {
-          return NextResponse.json({
-            success: true,
-            synced: false,
-            migrationPending: true,
-            status: "PENDIENTE_DE_SINCRONIZAR",
-            notice: "Migración SQL de gym_workout_sets pendiente de aprobación/ejecución en Supabase.",
-          });
-        }
-        if (!updated || updated.length === 0) {
-          conflicts.push({
-            clientId: cid,
-            expectedVersion,
-            reason: "Conflicto CAS: otro dispositivo ya actualizó esta versión.",
-          });
-          continue;
-        }
-        appliedCount += 1;
-      } else {
-        const { error: insErr } = await db.from("gym_workout_sets").insert({
-          user_id: userId,
-          client_id: cid,
-          ...baseFields,
-          version: 1,
+    // Idempotencia en servidor: UNIQUE(user_id, client_id) + CAS por version + reconocimiento de repeticiones.
+    try {
+      const result = await applyGymSyncRecords(
+        createSupabaseGymStore(db),
+        userId,
+        cleanRecords as Array<SyncRecordEnvelope & { expectedVersion?: number }>
+      );
+      return NextResponse.json({
+        success: true,
+        synced: result.conflicts.length === 0,
+        status: result.conflicts.length > 0 ? "CONFLICTO_REQUIERE_REVISION" : "SINCRONIZADO",
+        appliedCount: result.applied.length,
+        appliedClientIds: result.applied,
+        replayedClientIds: result.replayed,
+        serverVersions: result.serverVersions,
+        conflicts: result.conflicts,
+      });
+    } catch (e) {
+      if (e instanceof GymStoreError) {
+        // Sin confirmación: el cliente NO debe marcar nada como guardado en la nube.
+        return NextResponse.json({
+          success: true,
+          synced: false,
+          migrationPending: true,
+          status: "PENDIENTE_DE_SINCRONIZAR",
+          appliedClientIds: [],
+          conflicts: [],
+          notice: "Migración SQL de gym_workout_sets pendiente de aprobación/ejecución en Supabase.",
         });
-        if (insErr) {
-          if (insErr.code === "23505") {
-            conflicts.push({
-              clientId: cid,
-              expectedVersion: 0,
-              reason: "Conflicto de inserción concurrente (client_id ya existe en nube).",
-            });
-            continue;
-          }
-          return NextResponse.json({
-            success: true,
-            synced: false,
-            migrationPending: true,
-            status: "PENDIENTE_DE_SINCRONIZAR",
-            notice: "Migración SQL de gym_workout_sets pendiente de aprobación/ejecución en Supabase.",
-          });
-        }
-        appliedCount += 1;
       }
+      throw e;
     }
-
-    return NextResponse.json({
-      success: true,
-      synced: conflicts.length === 0,
-      status: conflicts.length > 0 ? "CONFLICTO_REQUIERE_REVISION" : "SINCRONIZADO",
-      appliedCount,
-      conflicts,
-    });
   }
-
   if (domain === "work_projects") {
     let appliedCount = 0;
     const conflicts: Array<{ clientId: string; expectedVersion: number; reason: string }> = [];

@@ -1,33 +1,47 @@
-# Sync Core — Architecture
+# OakHaven Sync Core — Arquitectura y Revisión Técnica
 
-Branch `feat/cloud-sync-core`. Builds on the Phase 8 engine (`src/lib/sync/universal-sync-engine.ts`) and `/api/sync`; no new tables, no SQL, no data migration.
+Rama: `feat/cloud-sync-core`. Reutiliza el motor Fase 8 (`src/lib/sync/universal-sync-engine.ts`) y `/api/sync` sin duplicar contratos ni crear tablas paralelas.
 
 ```mermaid
 flowchart LR
-  UI[Module UI] -->|enqueue| Q[DurableSyncQueue]
-  Q --> S[(KeyValueStore per owner)]
-  Q -->|flush batches| T[SyncTransport -> POST /api/sync]
-  T -->|applied / conflicts| Q
-  A[EntityAdapter per domain] -.validate.-> Q
+  UI[Módulo UI] -->|enqueue / resolve| Q[DurableSyncQueue]
+  Q -->|transact atómico| S[(SyncOpStore: IndexedDB > localStorage > Memoria)]
+  Q -.tryRun exclusivo.-> L[Web Locks / Memory Lock]
+  Q -->|flush por lotes| T[SyncTransport -> POST /api/sync]
+  T -->|applied / conflicts + remoteRecord| Q
+  A[EntityAdapter] -.validate & maxBatch.-> Q
 ```
 
-| Piece | File | Responsibility |
-|---|---|---|
-| Contracts | `core/types.ts` | `SyncOperation`, states, `EntityAdapter`, `SyncTransport`, `TransportError` |
-| Queue | `core/sync-queue.ts` | durable queue, dedupe/merge, retry/backoff, conflicts, status |
-| Hash | `sha256.ts` | pure SHA-256 (browser/server identical) so the engine is isomorphic |
+## Componentes
 
-## Guarantees
-- **Persist before network**; an operation leaves the queue only on server ack, an idempotent replay match, or an explicit `keep_remote` decision.
-- **Owner isolation**: storage key per owner; foreign-owner records rejected on enqueue and filtered on load. The server still derives the owner from the session.
-- **Idempotency**: key `owner:domain:clientId:vN`. If an ack is lost, the CAS conflict whose remote payload equals the local payload counts as applied.
-- **Versioning**: `expectedVersion` carries the CAS base; merges keep the oldest base.
-- **States**: `PENDING`, `RETRY_WAIT` (exponential backoff via `computeBackoffMs`), `CONFLICT`, `FAILED_PERMANENT` (manual `retryFailed`). Labels map to `SyncStatusLabel`.
-- **No silent loss**: corrupt storage is backed up under `<key>__corrupt`; non-ack responses are retried; no physical deletes (tombstones).
-- **Excluded**: demo records and payloads with secret/financial keys.
+| Archivo | Responsabilidad |
+|---|---|
+| `src/lib/sync/universal-sync-engine.ts` | Sobres (`SyncRecordEnvelope`), dominios, etiquetas (`SyncStatusLabel`), reconciliación, exclusión de demos y claves sensibles, backoff base. |
+| `src/lib/sync/sha256.ts` | SHA-256 síncrono sobre `@noble/hashes` (auditado). Reemplaza implementación propia y `node:crypto` para correr en navegador y servidor con salida 100% idéntica. |
+| `src/lib/sync/core/types.ts` | Contratos tipados (`SyncOperation`, `SyncOpState`, `EntityAdapter`, `SyncTransport`, `TransportError`, `SyncStatusSummary`, `FlushReport`). |
+| `src/lib/sync/core/storage.ts` | Interfaz asíncrona `SyncOpStore` (`IndexedDbSyncStore`, `LocalStorageSyncStore`, `MemorySyncStore`), selección automática y migración no destructiva desde `v1`. |
+| `src/lib/sync/core/locks.ts` | Coordinación entre pestañas vía `navigator.locks` (Web Locks) con degradación a lock en memoria. |
+| `src/lib/sync/core/sync-queue.ts` | Cola offline durable única, dedupe/fusión con preservación de `expectedVersion`, concesiones (`IN_FLIGHT` + `leaseUntil`), backoff exponencial con jitter (50%–100%), conflictos explícitos y límites de cuota. |
+| `src/lib/sync/server/gym-sync-server.ts` | Lógica de idempotencia en servidor (`UNIQUE(user_id, client_id)` + CAS por `version` + reconocimiento de repeticiones tras timeout). |
 
-## Conflict policy
-`keep_local` (re-queue at max(version)+1 on the remote base), `keep_remote`, `keep_both` (local copy under a new clientId). Never automatic last-write-wins.
+## Revisión criptográfica (`sha256.ts`)
 
-## Not yet done
-Adapters beyond the interface (Gym pilot is next), UI status, IndexedDB store (the `KeyValueStore` interface is sync; localStorage via `safeLocalStorage` is the first backend, IndexedDB needs an async variant — documented open item).
+- **Por qué síncrono:** `computePayloadHash`, `enqueueOfflineSyncItem` y `reconcileSyncRecords` son funciones puras síncronas consumidas por pruebas y lógica de dominio. Web Crypto (`crypto.subtle.digest`) es exclusivamente asíncrono y exigiría cambiar toda la API del motor.
+- **Solución:** `@noble/hashes` (`@noble/hashes/sha2.js`), biblioteca auditada y mantenida; se eliminó la implementación propia anterior.
+- **Alcance:** huella de contenido/dedupe (no protege contraseñas ni secretos).
+- **Compatibilidad:** verificado en `tests/sync-core.test.ts` contra vectores NIST (incluyendo 1M `'a'`), vacío, ASCII, UTF-8, Unicode, emojis, JSON serializado y entradas >64 KB frente a `node:crypto`. Los hashes históricos no cambian.
+
+## Garantías reales
+
+1. **Persistencia previa a la red:** toda escritura se confirma en `SyncOpStore` antes de enviarse; `flush` marca la op `IN_FLIGHT` con `leaseUntil` antes del `fetch`.
+2. **Aislamiento por propietario:** partición por `ownerId` en almacenamiento y rechazo inmediato de registros ajenos (`OWNER_MISMATCH`). En servidor, `user_id` proviene exclusivamente de la sesión autenticada (`requireShortcutUser`).
+3. **Recuperación tras interrupciones:** si una pestaña se cierra durante un envío, al vencer `leaseUntil` (60 s por defecto) la op vuelve a `PENDING` y se reenvía de forma idempotente.
+4. **Orden causal por registro:** solo la op de menor versión de cada `(domain, clientId)` es elegible para envío; una edición durante un envío en curso se encadena con `expectedVersion = versionEnVuelo`.
+5. **Reintentos con backoff + jitter:** `50%–100%` de `computeBackoffMs(attempts)` (inyectable para pruebas deterministas). Errores no recuperables (401/400/403) pasan a `FAILED_PERMANENT` sin borrar la op y se reactivan con `retryFailed()`.
+6. **Sin pérdida silenciosa:** datos corruptos se respaldan en `<key>__corrupt`; respuestas sin confirmación del `clientId` se reintentan; bajas son lógicas (`deletedAt`).
+
+## Limitaciones conocidas
+
+- **Web Locks en navegadores antiguos (< Safari 15.4):** degradan a lock en memoria (protege la misma pestaña, no dos pestañas simultáneas); la idempotencia del servidor (UNIQUE + CAS) sigue impidiendo duplicados o sobrescrituras silenciosas.
+- **Modo privado estricto / cuota 0:** si IndexedDB y `localStorage` fallan, `MemorySyncStore` solo vive en la pestaña actual (no sobrevive recarga); el usuario recibe estado de error/pendiente y nunca "Guardado en la nube".
+- **Sin Background Sync del Service Worker todavía:** el envío ocurre mientras la app está abierta (online/focus/polling manual o automático del módulo).
