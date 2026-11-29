@@ -29,6 +29,10 @@ const ALLOWED_DOMAINS = new Set<SyncEntityDomain>([
   "work_projects",
   "work_tasks",
   "reading_books",
+  "journal_notes",
+  "calendar_events",
+  "habit_definitions",
+  "habit_completions",
   "rubik_cubes",
 ]);
 
@@ -36,6 +40,10 @@ const RELEASE_B_BLOCK1_DOMAINS = new Set<ReleaseBDomain>([
   "work_projects",
   "work_tasks",
   "reading_books",
+  "journal_notes",
+  "calendar_events",
+  "habit_definitions",
+  "habit_completions",
 ]);
 
 function isReleaseBBlock1(domain: SyncEntityDomain): domain is ReleaseBDomain {

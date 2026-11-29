@@ -10,7 +10,14 @@
  */
 import { computePayloadHash, type SyncRecordEnvelope } from "../universal-sync-engine.ts";
 
-export type ReleaseBDomain = "work_projects" | "work_tasks" | "reading_books";
+export type ReleaseBDomain =
+  | "work_projects"
+  | "work_tasks"
+  | "reading_books"
+  | "journal_notes"
+  | "calendar_events"
+  | "habit_definitions"
+  | "habit_completions";
 
 export interface UniversalStoredRow {
   ownerId: string;
@@ -103,6 +110,55 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
       isCompleted: typeof (raw.isCompleted ?? raw.is_completed) === "boolean"
         ? Boolean(raw.isCompleted ?? raw.is_completed)
         : status === "done",
+    };
+  }
+  if (domain === "journal_notes") {
+    const rawTags = Array.isArray(raw.tags) ? raw.tags.slice(0, 30) : [];
+    return {
+      title: String(raw.title ?? "Nota").trim().slice(0, 200) || "Nota",
+      content: String(raw.content ?? "").slice(0, 20000),
+      category: String(raw.category ?? "general").trim().slice(0, 60) || "general",
+      tags: rawTags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean),
+      entryDate: String(raw.entryDate ?? raw.entry_date ?? new Date().toISOString().slice(0, 10)).slice(0, 10),
+      isPrivate: raw.isPrivate === undefined && raw.is_private === undefined ? true : Boolean(raw.isPrivate ?? raw.is_private),
+      archivedAt: typeof (raw.archivedAt ?? raw.archived_at) === "string" ? String(raw.archivedAt ?? raw.archived_at) : null,
+    };
+  }
+  if (domain === "calendar_events") {
+    const startAt = String(raw.startAt ?? raw.start_at ?? new Date().toISOString());
+    const endAt = String(raw.endAt ?? raw.end_at ?? startAt);
+    const rawEx = Array.isArray(raw.recurrenceExceptions ?? raw.recurrence_exceptions)
+      ? ((raw.recurrenceExceptions ?? raw.recurrence_exceptions) as unknown[]).slice(0, 200)
+      : [];
+    return {
+      title: String(raw.title ?? "Evento").trim().slice(0, 200) || "Evento",
+      description: String(raw.description ?? "").slice(0, 2000),
+      startAt,
+      endAt,
+      allDay: Boolean(raw.allDay ?? raw.all_day),
+      timezone: String(raw.timezone ?? "America/Bogota").slice(0, 60) || "America/Bogota",
+      recurrenceRule: typeof (raw.recurrenceRule ?? raw.recurrence_rule) === "string"
+        ? String(raw.recurrenceRule ?? raw.recurrence_rule).slice(0, 240)
+        : null,
+      recurrenceExceptions: rawEx.map((e) => String(e).slice(0, 40)).filter(Boolean),
+      status: String(raw.status) === "cancelled" ? "cancelled" : "confirmed",
+    };
+  }
+  if (domain === "habit_definitions") {
+    return {
+      name: String(raw.name ?? "Hábito").trim().slice(0, 160) || "Hábito",
+      frequency: ["daily", "weekly", "custom"].includes(String(raw.frequency)) ? String(raw.frequency) : "daily",
+      targetDaysPerWeek: Math.max(1, Math.min(7, Math.floor(Number(raw.targetDaysPerWeek ?? raw.target_days_per_week) || 7))),
+      timezone: String(raw.timezone ?? "America/Bogota").slice(0, 60) || "America/Bogota",
+      archivedAt: typeof (raw.archivedAt ?? raw.archived_at) === "string" ? String(raw.archivedAt ?? raw.archived_at) : null,
+    };
+  }
+  if (domain === "habit_completions") {
+    return {
+      habitId: String(raw.habitId ?? raw.habit_client_id ?? "").trim().slice(0, 120),
+      occurrenceDate: String(raw.occurrenceDate ?? raw.occurrence_date ?? new Date().toISOString().slice(0, 10)).slice(0, 10),
+      completed: raw.completed === undefined ? true : Boolean(raw.completed),
+      notes: String(raw.notes ?? "").slice(0, 600),
     };
   }
   // reading_books
@@ -356,6 +412,10 @@ const DOMAIN_META: Record<ReleaseBDomain, { table: string; rpc: string; searchCo
   work_projects: { table: "work_projects", rpc: "apply_work_project", searchCol: "name" },
   work_tasks: { table: "work_project_tasks", rpc: "apply_work_task", searchCol: "title" },
   reading_books: { table: "reading_books", rpc: "apply_reading_book", searchCol: "title" },
+  journal_notes: { table: "journal_notes", rpc: "apply_journal_note", searchCol: "title" },
+  calendar_events: { table: "calendar_events", rpc: "apply_calendar_event", searchCol: "title" },
+  habit_definitions: { table: "habit_definitions", rpc: "apply_habit_definition", searchCol: "name" },
+  habit_completions: { table: "habit_completions", rpc: "apply_habit_completion", searchCol: "occurrence_date" },
 };
 
 function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): UniversalStoredRow {
@@ -412,6 +472,51 @@ function payloadToRpcFields(domain: ReleaseBDomain, payload: Record<string, unkn
       priority: payload.priority,
       due_date: payload.dueDate ?? null,
       is_completed: payload.isCompleted ?? payload.status === "done",
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "journal_notes") {
+    return {
+      title: payload.title,
+      content: payload.content ?? "",
+      category: payload.category ?? "general",
+      tags: payload.tags ?? [],
+      entry_date: payload.entryDate,
+      is_private: payload.isPrivate ?? true,
+      archived_at: payload.archivedAt ?? null,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "calendar_events") {
+    return {
+      title: payload.title,
+      description: payload.description ?? "",
+      start_at: payload.startAt,
+      end_at: payload.endAt,
+      all_day: payload.allDay ?? false,
+      timezone: payload.timezone ?? "America/Bogota",
+      recurrence_rule: payload.recurrenceRule ?? null,
+      recurrence_exceptions: payload.recurrenceExceptions ?? [],
+      status: payload.status ?? "confirmed",
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "habit_definitions") {
+    return {
+      name: payload.name,
+      frequency: payload.frequency ?? "daily",
+      target_days_per_week: payload.targetDaysPerWeek ?? 7,
+      timezone: payload.timezone ?? "America/Bogota",
+      archived_at: payload.archivedAt ?? null,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "habit_completions") {
+    return {
+      habit_client_id: payload.habitId,
+      occurrence_date: payload.occurrenceDate,
+      completed: payload.completed ?? true,
+      notes: payload.notes ?? "",
       deleted_at: deletedAt,
     };
   }

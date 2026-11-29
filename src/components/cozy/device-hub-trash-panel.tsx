@@ -24,7 +24,21 @@ const BLOCK1_LABELS: Record<ReleaseBDomain, string> = {
   work_projects: "Proyecto",
   work_tasks: "Tarea",
   reading_books: "Libro",
+  journal_notes: "Diario/Nota",
+  calendar_events: "Evento",
+  habit_definitions: "Hábito",
+  habit_completions: "Registro Hábito",
 };
+
+const UNIVERSAL_TRASH_DOMAINS: ReleaseBDomain[] = [
+  "work_projects",
+  "work_tasks",
+  "reading_books",
+  "journal_notes",
+  "calendar_events",
+  "habit_definitions",
+  "habit_completions",
+];
 
 export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {
   const controllerRef = useRef<GymSyncController | null>(null);
@@ -35,7 +49,7 @@ export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {
 
   const refreshBlock1Trash = () => {
     const items: DomainSyncedEntity[] = [];
-    for (const domain of ["work_projects", "work_tasks", "reading_books"] as ReleaseBDomain[]) {
+    for (const domain of UNIVERSAL_TRASH_DOMAINS) {
       const ctrl = block1Refs.current[domain];
       if (ctrl) items.push(...ctrl.listTrash());
     }
@@ -47,24 +61,20 @@ export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const [ctrl, projCtrl, taskCtrl, bookCtrl] = await Promise.all([
+        const [ctrl, ...domainCtrls] = await Promise.all([
           createBrowserGymSyncController(ownerId, safeLocalStorage),
-          createBrowserDomainController(ownerId, "work_projects", safeLocalStorage),
-          createBrowserDomainController(ownerId, "work_tasks", safeLocalStorage),
-          createBrowserDomainController(ownerId, "reading_books", safeLocalStorage),
+          ...UNIVERSAL_TRASH_DOMAINS.map((d) => createBrowserDomainController(ownerId, d, safeLocalStorage)),
         ]);
         if (cancelled) return;
         controllerRef.current = ctrl;
-        block1Refs.current = {
-          work_projects: projCtrl,
-          work_tasks: taskCtrl,
-          reading_books: bookCtrl,
-        };
+        const map: Partial<Record<ReleaseBDomain, UniversalDomainSyncController>> = {};
+        UNIVERSAL_TRASH_DOMAINS.forEach((d, idx) => {
+          map[d] = domainCtrls[idx];
+        });
+        block1Refs.current = map;
         const [snap] = await Promise.all([
           ctrl.hydrateFromCloud(),
-          projCtrl.pullFromCloud(),
-          taskCtrl.pullFromCloud(),
-          bookCtrl.pullFromCloud(),
+          ...domainCtrls.map((c) => c.pullFromCloud()),
         ]);
         if (!cancelled) {
           setSnapshot(snap);
