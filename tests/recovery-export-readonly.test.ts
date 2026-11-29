@@ -37,14 +37,18 @@ describe("Release prioritario — Exportación de respaldo solo lectura", () => 
       oakhaven_private_library_v2_u1: JSON.stringify([{ id: "b1", title: "Libro" }]),
       oakhaven_cinema_local_backup_v1: JSON.stringify([{ id: "c1", title: "Película" }]),
       oakhaven_ink_notebook_v1: JSON.stringify([{ id: "ink1" }]),
-      oakhaven_bank_accounts_v1: JSON.stringify([{ account: "SENSITIVE_BANK" }]),
+      oakhaven_bank_accounts_v1: JSON.stringify([{ id: "acc_nu", name: "Nu", balanceCop: 340000, accountNumberMask: "*3921" }]),
+      rpg_offline_queue_v1: JSON.stringify([
+        { id: "q1", ownerId: "owner-1", body: { domain: "sports", api_token: "NESTED_SECRET_TOKEN" }, headers: { Authorization: "Bearer NESTED_BEARER" } },
+        { id: "q2", ownerId: "owner-other", body: { domain: "sports", note: "AJENO" } },
+      ]),
       "sb-rauxyrqvebyupdbhfwdz-auth-token": JSON.stringify({ access_token: "SECRET_JWT" }),
       oakhaven_user_token: "SECRET_TOKEN",
     });
 
     const inv = inventoryLocalRecoveryData(storage);
-    assert.equal(inv.totalAllowedKeys, 8);
-    assert.equal(inv.totalExcludedKeys, 3);
+    assert.equal(inv.totalAllowedKeys, 10);
+    assert.equal(inv.totalExcludedKeys, 2);
     assert.equal(storage.writesAttempted, 0);
 
     const bundle = await exportLocalRecoveryBundle({
@@ -52,12 +56,16 @@ describe("Release prioritario — Exportación de respaldo solo lectura", () => 
       deviceId: "readonly-ios-iphone-pwa",
       deviceLabel: "iPhone PWA",
       platform: "ios",
+      expectedOwnerId: "owner-1",
     });
     assert.equal(storage.writesAttempted, 0);
     const json = JSON.stringify(bundle);
     assert.equal(json.includes("SECRET_JWT"), false);
     assert.equal(json.includes("SECRET_TOKEN"), false);
-    assert.equal(json.includes("SENSITIVE_BANK"), false);
+    assert.equal(json.includes("NESTED_SECRET_TOKEN"), false, "secretos anidados en cola offline eliminados");
+    assert.equal(json.includes("NESTED_BEARER"), false, "Authorization anidado en cola offline eliminado");
+    assert.equal(json.includes("AJENO"), false, "aislamiento por propietario en cola offline");
+    assert.equal(json.includes("acc_nu"), true, "cuentas financieras funcionales cubiertas");
     assert.equal(json.includes("Nota real"), true);
     assert.equal(json.includes("oakhaven_atelier_filet_studio_v1_u1"), true);
 

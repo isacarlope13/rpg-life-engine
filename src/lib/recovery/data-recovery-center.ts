@@ -30,7 +30,8 @@ export type RecoveryModuleId =
   | "calendar"
   | "world_and_village_prefs"
   | "residents"
-  | "skill_resources";
+  | "skill_resources"
+  | "finance_accounts";
 
 export type RecoveryConflictDecision = "keep_local" | "keep_remote" | "skip";
 
@@ -164,6 +165,11 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
       "rpg_skill_resources_v4_",
     ],
   },
+  {
+    moduleId: "finance_accounts",
+    label: "Cuentas financieras funcionales (sin credenciales)",
+    exactKeys: ["oakhaven_bank_accounts_v1"],
+  },
 ];
 
 const FORBIDDEN_SECRET_PATTERNS = [
@@ -183,6 +189,29 @@ const FORBIDDEN_SECRET_PATTERNS = [
 
 export function isForbiddenSecretKey(key: string): boolean {
   return FORBIDDEN_SECRET_PATTERNS.some((rx) => rx.test(key));
+}
+
+/** Elimina recursivamente campos sensibles anidados (p. ej. en colas offline) y filtra ownerId ajeno. */
+export function sanitizeExportPayload(value: unknown, expectedOwnerId?: string, depth = 0): unknown {
+  if (depth > 12 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => {
+        if (!expectedOwnerId || !item || typeof item !== "object") return true;
+        const owner = (item as Record<string, unknown>).ownerId;
+        return typeof owner !== "string" || owner === expectedOwnerId;
+      })
+      .map((item) => sanitizeExportPayload(item, expectedOwnerId, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isForbiddenSecretKey(k)) continue;
+      out[k] = sanitizeExportPayload(v, expectedOwnerId, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }
 
 export function matchAllowlistRule(key: string): AllowlistRule | null {
@@ -277,6 +306,9 @@ export function inventoryLocalRecoveryData(
     } catch {
       // Texto plano permitido (ej. notas de sesión)
     }
+    if (key === "rpg_offline_queue_v1" || key.startsWith("oakhaven_sync_queue_v1_")) {
+      parsed = sanitizeExportPayload(parsed);
+    }
     if (containsForbiddenSecretField(parsed)) {
       totalExcludedKeys += 1;
       continue;
@@ -358,6 +390,7 @@ export async function exportLocalRecoveryBundle(params: {
   deviceId: string;
   deviceLabel?: string;
   platform?: "windows" | "ios" | "android" | "other";
+  expectedOwnerId?: string;
   nowIso?: string;
 }): Promise<OakHavenLocalRecoveryBundle> {
   const entries: RecoveryBundleEntry[] = [];
@@ -382,6 +415,13 @@ export async function exportLocalRecoveryBundle(params: {
       payload = JSON.parse(raw);
     } catch {
       // Texto plano permitido
+    }
+    const isOfflineQueueKey = key === "rpg_offline_queue_v1" || key.startsWith("oakhaven_sync_queue_v1_");
+    if (isOfflineQueueKey) {
+      if (params.expectedOwnerId && key.startsWith("oakhaven_sync_queue_v1_") && !key.endsWith(`_${encodeURIComponent(params.expectedOwnerId)}`)) {
+        continue;
+      }
+      payload = sanitizeExportPayload(payload, params.expectedOwnerId);
     }
     if (containsForbiddenSecretField(payload)) continue;
     const bytes = new TextEncoder().encode(raw).byteLength;
