@@ -1,27 +1,62 @@
 -- ============================================================================
--- OAKHAVEN — GYM PILOT: gym_workout_sets ÚNICAMENTE (PROPUESTA VERSIONADA, NO EJECUTADA)
+-- OAKHAVEN — GYM PILOT DEFINITIVO: gym_workout_sets (STAGING QA EXCLUSIVO)
 -- ============================================================================
--- Subconjunto exacto de supabase/drafts/20261119_phase8_data_continuity_sync.sql
--- (helper de updated_at + tabla gym_workout_sets), sin work_* ni rubik_*, para minimizar
--- el alcance del piloto. 100% aditiva e idempotente. SIN DELETE físico.
--- Hallazgo: la tabla NO existe en staging QA (tklsdqfuzbyyaxqezlab) a 2026-11-28.
--- NO ejecutar en producción. Requiere aprobación humana explícita.
+-- Target EXCLUSIVO: tklsdqfuzbyyaxqezlab (Staging QA). PROHIBIDO en producción.
+-- Garantías de seguridad endurecidas:
+--   1. Función trigger dedicada `fn_gym_workout_sets_guard` con `SET search_path = public`
+--      (NO modifica ninguna función compartida).
+--   2. Invariante de versiones en DB: INSERT exige version = 1; UPDATE exige
+--      NEW.version = OLD.version + 1 (imposible eludir CAS por PostgREST directo).
+--   3. `user_id` y `client_id` inmutables en UPDATE.
+--   4. Mínimos privilegios: REVOKE ALL FROM PUBLIC, anon; REVOKE DELETE FROM authenticated;
+--      RLS estricta `auth.uid() = user_id` en SELECT, INSERT y UPDATE.
+--   5. Protección de tombstones: sin DELETE físico; bajas lógicas versionadas vía `deleted_at`.
+--   6. 100% aditiva e idempotente (verificada 2x consecutivas en PostgreSQL PGlite).
 -- ============================================================================
-CREATE OR REPLACE FUNCTION public.fn_phase8_set_updated_at()
+
+CREATE OR REPLACE FUNCTION public.fn_gym_workout_sets_guard()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
-  NEW.updated_at := now();
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.version <> 1 THEN
+      RAISE EXCEPTION 'gym_workout_sets: initial version must be 1 (got %)', NEW.version
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.created_at := now();
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+      RAISE EXCEPTION 'gym_workout_sets: user_id is immutable'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.client_id IS DISTINCT FROM OLD.client_id THEN
+      RAISE EXCEPTION 'gym_workout_sets: client_id is immutable'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.version <> OLD.version + 1 THEN
+      RAISE EXCEPTION 'gym_workout_sets: version must increment monotonically by +1 (expected %, got %)',
+        OLD.version + 1, NEW.version
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.created_at := OLD.created_at;
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+
   RETURN NEW;
 END;
 $$;
 
--- 1. PILOTO P0: GYM — Series reales de entrenamiento multidispositivo
 CREATE TABLE IF NOT EXISTS public.gym_workout_sets (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  client_id text NOT NULL,
+  client_id text NOT NULL CHECK (char_length(trim(client_id)) > 0 AND char_length(client_id) <= 120),
   session_id text,
   exercise_name text NOT NULL CHECK (char_length(trim(exercise_name)) > 0 AND char_length(exercise_name) <= 160),
   set_number integer NOT NULL DEFAULT 1 CHECK (set_number >= 1 AND set_number <= 100),
@@ -47,9 +82,10 @@ REVOKE DELETE ON TABLE public.gym_workout_sets FROM authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.gym_workout_sets TO authenticated;
 
 DROP TRIGGER IF EXISTS trg_gym_workout_sets_updated_at ON public.gym_workout_sets;
-CREATE TRIGGER trg_gym_workout_sets_updated_at
-  BEFORE UPDATE ON public.gym_workout_sets
-  FOR EACH ROW EXECUTE FUNCTION public.fn_phase8_set_updated_at();
+DROP TRIGGER IF EXISTS trg_gym_workout_sets_guard ON public.gym_workout_sets;
+CREATE TRIGGER trg_gym_workout_sets_guard
+  BEFORE INSERT OR UPDATE ON public.gym_workout_sets
+  FOR EACH ROW EXECUTE FUNCTION public.fn_gym_workout_sets_guard();
 
 DROP POLICY IF EXISTS "gym_workout_sets_select_own" ON public.gym_workout_sets;
 CREATE POLICY "gym_workout_sets_select_own"
