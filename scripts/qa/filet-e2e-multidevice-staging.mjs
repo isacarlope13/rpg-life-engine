@@ -25,9 +25,30 @@ if (!APP_URL || !EMAIL || !PASSWORD) {
   );
   process.exit(2);
 }
-if (APP_URL.includes("rpg-life-engine-production.up.railway.app")) {
+const PROD_REF = "rauxyrqvebyupdbhfwdz";
+const QA_REF = "tklsdqfuzbyyaxqezlab";
+const appHost = (() => { try { return new URL(APP_URL).hostname; } catch { return ""; } })();
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+const extraHosts = (process.env.QA_ALLOWED_HOSTS || "").split(",").map((s) => s.trim()).filter(Boolean);
+if (!appHost || (!LOCAL_HOSTS.has(appHost) && !extraHosts.includes(appHost))) {
+  console.error("REFUSED: QA_APP_URL debe ser localhost o un host listado explícitamente en QA_ALLOWED_HOSTS (staging).");
+  process.exit(2);
+}
+if (/production/i.test(appHost) || APP_URL.includes(PROD_REF) || extraHosts.some((h) => h.includes(PROD_REF))) {
   console.error("REFUSED: Este script E2E jamás debe ejecutarse contra producción.");
   process.exit(2);
+}
+
+/** Aborta cualquier request del navegador hacia Supabase de producción u otros proyectos distintos de QA. */
+function isForbiddenRequest(url) {
+  if (url.includes(PROD_REF)) return true;
+  const m = url.match(/https?:\/\/([a-z0-9]+)\.supabase\.co/i);
+  return !!m && m[1] !== QA_REF;
+}
+async function guardContext(context) {
+  await context.route("**/*", (route) =>
+    isForbiddenRequest(route.request().url()) ? route.abort("blockedbyclient") : route.continue()
+  );
 }
 
 let playwright;
@@ -40,6 +61,7 @@ try {
 
 async function loginContext(browser, label) {
   const context = await browser.newContext(); // Contexto 100% limpio, sin localStorage compartido
+  await guardContext(context);
   const page = await context.newPage();
   await page.goto(`${APP_URL}/login`, { waitUntil: "networkidle" });
   await page.fill('input[type="email"]', EMAIL);
