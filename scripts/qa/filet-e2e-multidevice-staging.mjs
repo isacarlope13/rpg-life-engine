@@ -136,7 +136,10 @@ try {
   await assert.rejects(find(clean.page));
   await clean.context.setOffline(false);
   assert.deepEqual((await send(clean.page, removal)).body.appliedClientIds, [set.clientId]);
-  assert.ok((await find(a.page)).deletedAt);
+  assert.equal(await find(a.page), undefined);
+  const trashRes = await call(a.page, gymPath + "&view=trash");
+  assert.equal(trashRes.status, 200);
+  assert.ok(trashRes.body.records.find((r) => r.clientId === set.clientId)?.deletedAt);
   const restoration = { ...removal, version: 4, expectedVersion: 3, deletedAt: null, restore: true };
   assert.deepEqual((await send(a.page, restoration)).body.appliedClientIds, [set.clientId]);
   const restored = await find(clean.page);

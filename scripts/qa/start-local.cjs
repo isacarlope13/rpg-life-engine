@@ -32,6 +32,20 @@ if (require.main === module) {
     process.exit(2);
   }
 
+  if (process.argv.includes("--certify-preflight")) {
+    if (!serviceKey) {
+      console.error("Falta la clave de servidor QA requerida para certificar Filet.");
+      process.exit(2);
+    }
+    const probe = require("node:net").createServer();
+    probe.once("error", (error) => {
+      console.error(error.code === "EADDRINUSE" ? "El puerto 3100 ya esta ocupado." : "No se pudo confirmar el acceso al puerto 3100.");
+      process.exitCode = 2;
+    });
+    probe.listen(3100, "127.0.0.1", () => probe.close());
+    return;
+  }
+
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (/^(NEXT_PUBLIC_|SUPABASE_|OAKHAVEN_|DEFAULT_PLAYER_|SHORTCUTS_|QA_)/i.test(key)) delete env[key];
@@ -44,6 +58,7 @@ if (require.main === module) {
   }
   Object.assign(env, {
     NODE_ENV: "development",
+    NEXT_PUBLIC_APP_URL: "http://127.0.0.1:3100",
     NEXT_PUBLIC_SUPABASE_URL: origin,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: publicKey,
     SUPABASE_SERVICE_ROLE_KEY: serviceKey ?? "",
