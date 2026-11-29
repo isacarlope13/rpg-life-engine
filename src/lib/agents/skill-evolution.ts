@@ -73,7 +73,7 @@ export class SkillEvolutionAgent {
 
     const stagnantDomains = this.detectStagnantDomains(
       params.userSkills,
-      params.recentActivityDaysByDomain || ({} as any)
+      params.recentActivityDaysByDomain || ({} as Record<SkillDomain, number>)
     );
 
     // Cálculo del índice de maestría global (0-100)

@@ -473,7 +473,7 @@ export function CozyVillageMap({
                 </span>
               </div>
               <p className="text-xs italic text-[#795548]">
-                "{activeResidentDialogue.greetingQuote}"
+                &ldquo;{activeResidentDialogue.greetingQuote}&rdquo;
               </p>
               <p className="text-xs font-bold text-[#314C3C] pt-1">
                 💬{" "}

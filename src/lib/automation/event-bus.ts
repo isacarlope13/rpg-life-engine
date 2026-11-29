@@ -6,7 +6,7 @@ import type { SystemEvent, SystemEventType, EventHandler } from "./types.ts";
  * segura con trazabilidad y protección ante fallos de handlers individuales.
  */
 export class AutomationEventBus {
-  private handlers = new Map<SystemEventType, Set<EventHandler<any>>>();
+  private handlers = new Map<SystemEventType, Set<EventHandler<unknown>>>();
   private history: SystemEvent[] = [];
   private maxHistory = 100;
 
@@ -22,10 +22,10 @@ export class AutomationEventBus {
       this.handlers.set(type, new Set());
     }
     const handlersSet = this.handlers.get(type)!;
-    handlersSet.add(handler as EventHandler<any>);
+    handlersSet.add(handler as EventHandler<unknown>);
 
     return () => {
-      handlersSet.delete(handler as EventHandler<any>);
+      handlersSet.delete(handler as EventHandler<unknown>);
       if (handlersSet.size === 0) {
         this.handlers.delete(type);
       }
@@ -41,7 +41,7 @@ export class AutomationEventBus {
     event: SystemEvent<T>
   ): Promise<void> {
     // Registrar en historial en memoria
-    this.history.unshift(event as SystemEvent<any>);
+    this.history.unshift(event as SystemEvent<Record<string, unknown>>);
     if (this.history.length > this.maxHistory) {
       this.history.pop();
     }

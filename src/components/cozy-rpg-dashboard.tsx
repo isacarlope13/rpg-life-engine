@@ -124,7 +124,7 @@ interface EngineStateData {
   next_rubik_scramble?: string;
   skill_sessions: SkillSessionRecord[];
   skill_summaries: SkillDomainSummary[];
-  spaced_cards?: any[];
+  spaced_cards?: Record<string, unknown>[];
   user?: {
     id?: string;
     username?: string;

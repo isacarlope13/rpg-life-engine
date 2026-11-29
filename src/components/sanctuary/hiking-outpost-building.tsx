@@ -391,7 +391,7 @@ export function HikingOutpostBuilding({
             <div className="text-xs">
               <span className="font-black text-[#35251C]">Tara la Zorra Montañesa:</span>
               <p className="italic text-[#6B503D]">
-                "La cima nunca es la meta real; la meta es regresar a casa con los pulmones limpios y la mente serena. Camina a tu propio compás."
+                &ldquo;La cima nunca es la meta real; la meta es regresar a casa con los pulmones limpios y la mente serena. Camina a tu propio compás.&rdquo;
               </p>
             </div>
           </div>

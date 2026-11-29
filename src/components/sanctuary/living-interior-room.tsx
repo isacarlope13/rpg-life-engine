@@ -398,7 +398,7 @@ export function LivingInteriorRoom({
                 </div>
               </div>
               <p className="text-[11px] italic text-amber-200/80 hidden sm:inline">
-                "{resident.greetingQuote}"
+                &ldquo;{resident.greetingQuote}&rdquo;
               </p>
             </div>
           )}

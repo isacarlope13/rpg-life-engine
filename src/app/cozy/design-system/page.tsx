@@ -355,7 +355,7 @@ export default function CozyDesignSystemPage() {
           >
             <div className="space-y-4 text-left">
               <p className="text-xs text-[#5C4033] leading-relaxed">
-                Este modal implementa `role="dialog"`, `aria-modal="true"`, foco controlado, bloqueo de desplazamiento y soporte para la tecla Escape.
+                Este modal implementa `role=&ldquo;dialog&rdquo;`, `aria-modal=&ldquo;true&rdquo;`, foco controlado, bloqueo de desplazamiento y soporte para la tecla Escape.
               </p>
 
               <div className="rounded-2xl border-2 border-[#3A2E2B] bg-[#F4EEDC] p-3 text-xs font-bold text-[#3A2E2B]">

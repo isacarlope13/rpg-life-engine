@@ -405,7 +405,7 @@ export function KitchenBuilding({
             <div className="text-xs">
               <span className="font-black text-[#35251C]">Oliver el Erizo Panadero:</span>
               <p className="italic text-[#7A5B46]">
-                "Cocinar con prisa estropea el pan y agota el ánimo. Cuando amases o remuevas el caldo, enfoca tu atención en el aroma y agradece el alimento."
+                &ldquo;Cocinar con prisa estropea el pan y agota el ánimo. Cuando amases o remuevas el caldo, enfoca tu atención en el aroma y agradece el alimento.&rdquo;
               </p>
             </div>
           </div>

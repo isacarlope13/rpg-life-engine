@@ -115,7 +115,7 @@ export function CompanionsModal({
                   </div>
 
                   <p className="mt-2.5 text-xs italic text-[#795548] bg-[#F7F4EB] p-2 rounded-xl border border-[#3A2E2B]/10">
-                    "{res.greetingQuote}"
+                    &ldquo;{res.greetingQuote}&rdquo;
                   </p>
 
                   <p className="mt-2 text-xs font-bold text-[#314C3C] line-clamp-2">

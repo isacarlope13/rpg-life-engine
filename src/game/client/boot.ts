@@ -30,7 +30,7 @@ export function createPlayground(host: HTMLElement, onSnapshot: (snapshot: Playg
     private facing = "down";
     private lastPublish = 0;
 
-    constructor() { super("village"); current = this; }
+    constructor(onInit: (scene: VillageScene) => void) { super("village"); onInit(this); }
 
     create() {
       if (disposed) return;
@@ -211,7 +211,7 @@ export function createPlayground(host: HTMLElement, onSnapshot: (snapshot: Playg
     scale: { mode: Phaser.Scale.RESIZE, width: host.clientWidth, height: host.clientHeight },
     physics: { default: "arcade", arcade: { gravity: { x: 0, y: 0 }, debug: false } },
     fps: { target: 60, forceSetTimeOut: false },
-    scene: [VillageScene],
+    scene: [new VillageScene((scene) => { current = scene; })],
   });
   const stop = () => { if (ready && !disposed) current.stop(); };
   const visibility = () => { if (document.hidden) stop(); };

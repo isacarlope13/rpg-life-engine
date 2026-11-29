@@ -60,7 +60,7 @@ export function AICommandCenter({
   const [auditLogs, setAuditLogs] = useState<SystemAuditLogEntry[]>([]);
   const [naturalInput, setNaturalInput] = useState("");
   const [isProcessingInput, setIsProcessingInput] = useState(false);
-  const [lastNormalized, setLastNormalized] = useState<any | null>(null);
+  const [lastNormalized, setLastNormalized] = useState<{ intent?: string; confidence?: number; normalizedPayload?: Record<string, unknown>; summary?: string } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [circadianPhase, setCircadianPhase] = useState<string>("evening_sanctuary");
 

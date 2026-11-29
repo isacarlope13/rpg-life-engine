@@ -640,7 +640,7 @@ export function LibreriaBuilding({
                       key={idx}
                       className="rounded-xl border border-[#3A2E2B]/30 bg-[#F4EEDC] p-2 text-xs text-[#3A2E2B] flex items-start justify-between gap-2"
                     >
-                      <p className="italic">"{q.text}" {q.page ? `(pág. ${q.page})` : ""}</p>
+                      <p className="italic">&ldquo;{q.text}&rdquo; {q.page ? `(pág. ${q.page})` : ""}</p>
                       <button
                         type="button"
                         onClick={() => handleRemoveQuote(idx)}
