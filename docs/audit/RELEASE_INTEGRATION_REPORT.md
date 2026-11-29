@@ -1,47 +1,35 @@
-# Informe de Integración General — Cloud Sync Core & Piloto Gimnasio
+# Informe de Integración General — Cloud Certification & Universal Entity Lifecycle
 
-Fecha: 2026-11-28. Rama temporal de integración local: `integration/cloud-pilot-validation` @ `47d24ed`.
-**`main` (`948fe61`) NO fue modificado. Ninguna rama fue fusionada ni desplegada en producción.**
+Fecha: 2026-11-28. Rama temporal de integración local: `integration/cloud-pilot-validation` @ `692e4e7`.
+**`origin/main` (`948fe61`) NO fue modificado. Ninguna rama fue fusionada ni desplegada en producción.**
 
-## Ramas integradas en `integration/cloud-pilot-validation`
+## Ramas integradas en `integration/cloud-pilot-validation` (`692e4e7`)
 
-| Orden | Rama / PR | SHA base | Conflictos al integrar |
+| Orden | Rama / PR | Commit | Base / Dependencia |
 |---|---|---|---|
 | Base | `origin/main` | `948fe61` | — |
-| 1 | PR #11 (`feat/filet-column-reading-engine`) | `2c802d9` | Ninguno (fast-forward) |
-| 2 | PR #12 (`feat/data-recovery-center`) | `973f452` | Solo `package.json` (lista de tests) |
-| 3 | `feat/playwright-setup` | `f48a4d1` | Solo `scripts/qa/filet-e2e-multidevice-staging.mjs` (se conservó versión endurecida) |
-| 4 | `feat/cloud-sync-core` | `4984e71` | Incluido en `feat/cloud-gym-persistence` |
-| 5 | `feat/cloud-gym-persistence` | `402b47b` | Solo `package.json` / `package-lock.json` |
+| 1 | PR #11 (`feat/filet-column-reading-engine`) | `2c802d9` | `main` |
+| 2 | PR #12 (`feat/data-recovery-center`) | `973f452` | `main` |
+| 3 | `feat/playwright-setup` | `f48a4d1` | `main` |
+| 4 | `release/recovery-export-readonly` | `90b92e3` | `main` (release prioritario independiente) |
+| 5 | `chore/eslint-ci-hardening` | `b3511dc` | `main` |
+| 6 | `feat/cloud-sync-core` | `4984e71` | `main` |
+| 7 | `feat/cloud-gym-persistence` | `b46a4cc` | `feat/cloud-sync-core` |
+| 8 | `feat/universal-entity-lifecycle` | `917d795` (+ este informe) | `feat/cloud-gym-persistence` |
 
-**Cero conflictos de código fuente en `src/` o `supabase/`.**
+## Resultados de validación en la suite única integrada (`integration/cloud-pilot-validation` @ `692e4e7`)
 
-## Resultados de validación en la suite única integrada (`integration/cloud-pilot-validation` @ `47d24ed`)
-
-| Validación | Comando | Resultado | Detalle |
+| Validación | Comando | Resultado | Evidencia exacta |
 |---|---|---|---|
 | TypeScript | `npx tsc --noEmit` | **PASS (exit 0)** | 0 errores |
-| Suite completa integrada (incluye Filet, Data Recovery Center, Seguridad, Finanzas, Sync Core, SQL PGlite, Piloto Gimnasio) | `npm test` | **PASS (exit 0)** | **481 / 481 pruebas** en **37 suites** (0 fallos) |
+| ESLint — código nuevo (Sync Core, Recovery, Gym, Lifecycle, Trash, Sync Center) | `npx eslint src/lib/sync src/lib/recovery src/components/cozy/recovery-export-readonly-panel.tsx src/components/cozy/entity-action-menu.tsx src/components/cozy/trash-center-panel.tsx src/components/cozy/sync-center-panel.tsx` | **PASS (exit 0)** | **0 errores, 0 advertencias** |
+| ESLint — deuda histórica en `main` | `npm run lint` (`eslint src`, no interactivo) | **39 errores históricos / 508 advertencias** | 26 `react/no-unescaped-entities`, 8 `no-explicit-any`, 4 `prefer-const`, 1 `no-this-alias` en archivos heredados de `main`. Reglas NO desactivadas; CI bloquea toda regresión en archivos modificados. |
+| Suite completa integrada | `npm test` | **PASS (exit 0)** | **493 / 493 pruebas** en **40 suites** (0 fallos: Filet, Data Recovery, Export Solo Lectura, Sync Core, SQL PGlite, Piloto Gimnasio, Entity Lifecycle, Seguridad, Finanzas, Onboarding) |
 | Pruebas SQL atómicas | `npm run test:sql` | **PASS (exit 0)** | **16 / 16 pruebas** (0 fallos) |
 | Build de producción Next.js | `npm run build` | **PASS (exit 0)** | **37 / 37 páginas** compiladas |
-| Lint | `npm run lint` (`next lint`) | **NO CONFIGURADO (exit 1)** | El repositorio base (`main`) no posee configuración de ESLint; `next lint` solicita configuración interactiva. No se alteró la configuración del repo. |
-| E2E remoto en Staging QA | `npm run qa:e2e` | **BLOCKED** | Faltan credenciales temporales QA en `tklsdqfuzbyyaxqezlab`. Bloqueo a producción verificado localmente (exit 2). |
+| Migración SQL piloto en QA (`tklsdqfuzbyyaxqezlab`) | `supabase_mcp` | **BLOCKED (confirmación MCP cancelada)** | Estado previo verificado (`gym_table_before = null`, 24 tablas). SQL listo para ejecución manual en SQL Editor de QA. |
+| E2E remoto en Staging QA | `npm run qa:e2e` | **BLOCKED (sin credenciales QA)** | Requiere cuentas temporales QA en `tklsdqfuzbyyaxqezlab` vía variables de entorno. |
 
 ## Preservación verificada
-
-- `origin/main` intacto en `948fe61`.
-- PR #11 (`2c802d9`), PR #12 (`973f452`), `docs/cloud-persistence-audit` (`e1d52ff`) intactos.
-- `stash@{0}` (`preserve-continuity-handoffs`) intacto.
-- `docs/continuity/OVERNIGHT_DEVELOPMENT_REPORT.md` preservado sin alteraciones.
-- Cero migraciones ejecutadas en producción (`rauxyrqvebyupdbhfwdz`) ni en QA (`tklsdqfuzbyyaxqezlab`).
-- Cero cambios a reglas de COP, GP, XP ni motor Filet.
-
-## Bloqueos y próximos pasos sujetos a aprobación
-
-1. **Apertura manual de PRs:** no hay `gh` CLI ni conector GitHub autenticado en este entorno; las 3 ramas nuevas están publicadas en `origin` listas para abrir PR:
-   - `feat/playwright-setup` (`f48a4d1`)
-   - `feat/cloud-sync-core` (`4984e71`)
-   - `feat/cloud-gym-persistence` (base recomendada: `feat/cloud-sync-core` o `main` tras merge de Sync Core)
-2. **Release independiente de respaldo solo lectura:** ver `docs/audit/PRODUCTION_RECOVERY_EXPORT_PLAN.md` para respaldar Windows, iPhone y Galaxy Tab antes de cualquier migración.
-3. **Ejecución de SQL piloto en QA:** aprobar y aplicar `supabase/drafts/20261129_gym_workout_sets_pilot.sql` exclusivamente en Staging QA (`tklsdqfuzbyyaxqezlab`).
-4. **Cuenta temporal QA:** crear cuenta temporal en `tklsdqfuzbyyaxqezlab` y proveerla vía variables de entorno para desbloquear E2E remoto.
+- `origin/main` @ `948fe61`, PR #11 @ `2c802d9`, PR #12 @ `973f452`, `docs/cloud-persistence-audit` @ `e1d52ff`, `stash@{0}` (`preserve-continuity-handoffs`) y `docs/continuity/OVERNIGHT_DEVELOPMENT_REPORT.md` intactos.
+- Cero migraciones en producción, cero cambios a COP/GP/XP y motor Filet intacto.
