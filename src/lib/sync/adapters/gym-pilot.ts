@@ -331,56 +331,69 @@ export class GymSyncController {
     return ops;
   }
 
-  /** Hidrata desde la nube (GET /api/sync?domain=gym_sets) sin sobrescribir cambios pendientes locales. */
+  /** Hidrata todas las páginas activas desde la nube (GET /api/sync?domain=gym_sets&cursor=...) sin sobrescribir pendientes locales. */
   async hydrateFromCloud(): Promise<GymSyncSnapshot> {
     await this.applyPendingOpsToView();
     if (!this.isOnlineFn()) return this.getSnapshot();
 
     this.isSyncing = true;
     try {
-      const res = await this.fetchFn("/api/sync?domain=gym_sets", {
-        method: "GET",
-        credentials: "include",
-        headers: { [OFFLINE_OWNER_HEADER]: this.ownerId },
-      });
-      if (res.status === 401 || res.status === 403) {
-        this.serverConfirmed = false;
-        this.lastError = "Sesión no autenticada o expirada (401/403).";
-        return this.getSnapshot();
-      }
-      if (!res.ok) {
-        this.serverConfirmed = false;
-        this.lastError = `Error al consultar la nube (${res.status}).`;
-        return this.getSnapshot();
-      }
-      const data = (await res.json().catch(() => null)) as {
-        success?: boolean;
-        synced?: boolean;
-        migrationPending?: boolean;
-        records?: SyncRecordEnvelope[];
-        notice?: string;
-      } | null;
+      const pendingIds = new Set((await this.queue.load()).map((o) => o.record.clientId));
+      const allRemote: SyncRecordEnvelope[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
 
-      if (!data || !data.success) {
-        this.serverConfirmed = false;
-        this.lastError = "Respuesta inválida al consultar la nube.";
-        return this.getSnapshot();
-      }
-      if (data.migrationPending || data.synced !== true) {
-        this.migrationPending = Boolean(data.migrationPending);
-        this.serverConfirmed = false;
-        this.lastError = data.notice || null;
-        return this.getSnapshot();
-      }
+      do {
+        const endpoint = cursor
+          ? `/api/sync?domain=gym_sets&cursor=${encodeURIComponent(cursor)}`
+          : "/api/sync?domain=gym_sets";
+        const res = await this.fetchFn(endpoint, {
+          method: "GET",
+          credentials: "include",
+          headers: { [OFFLINE_OWNER_HEADER]: this.ownerId },
+        });
+        if (res.status === 401 || res.status === 403) {
+          this.serverConfirmed = false;
+          this.lastError = "Sesión no autenticada o expirada (401/403).";
+          return this.getSnapshot();
+        }
+        if (!res.ok) {
+          this.serverConfirmed = false;
+          this.lastError = `Error al consultar la nube (${res.status}).`;
+          return this.getSnapshot();
+        }
+        const data = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          synced?: boolean;
+          migrationPending?: boolean;
+          records?: SyncRecordEnvelope[];
+          nextCursor?: string | null;
+          notice?: string;
+        } | null;
+
+        if (!data || !data.success) {
+          this.serverConfirmed = false;
+          this.lastError = "Respuesta inválida al consultar la nube.";
+          return this.getSnapshot();
+        }
+        if (data.migrationPending || data.synced !== true) {
+          this.migrationPending = Boolean(data.migrationPending);
+          this.serverConfirmed = false;
+          this.lastError = data.notice || null;
+          return this.getSnapshot();
+        }
+
+        if (Array.isArray(data.records)) allRemote.push(...data.records);
+        cursor = typeof data.nextCursor === "string" && data.nextCursor.length > 0 ? data.nextCursor : null;
+        pages += 1;
+      } while (cursor && pages < 50);
 
       this.migrationPending = false;
       this.serverConfirmed = true;
       this.lastSyncedAt = new Date(this.now()).toISOString();
       this.lastError = null;
 
-      const pendingIds = new Set((await this.queue.load()).map((o) => o.record.clientId));
-      const remoteList = Array.isArray(data.records) ? data.records : [];
-      for (const remote of remoteList) {
+      for (const remote of allRemote) {
         if (!remote || remote.ownerId !== this.ownerId || isDemoSyncRecord(remote)) continue;
         if (!pendingIds.has(remote.clientId)) {
           this.records.set(remote.clientId, {

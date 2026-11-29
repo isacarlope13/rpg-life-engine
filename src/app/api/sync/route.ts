@@ -101,10 +101,54 @@ export async function GET(req: Request) {
     });
   }
 
+  if (domain === "gym_sets") {
+    const key = url.searchParams.get("cursor");
+    const [date, id, extra] = key?.split("|") ?? [];
+    if (key && (extra !== undefined ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(date ?? "") ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id ?? ""))) {
+      return NextResponse.json({ success: false, error: "Cursor de sincronización inválido." }, { status: 400 });
+    }
+    const size = 100;
+    let query = db
+      .from("gym_workout_sets")
+      .select("*")
+      .eq("user_id", userId)
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(size + 1);
+    if (key) {
+      query = query.or(`updated_at.lt.${date},and(updated_at.eq.${date},id.lt.${id})`);
+    }
+    const { data, error } = await query;
+    if (error) {
+      return NextResponse.json({
+        success: true,
+        synced: false,
+        migrationPending: true,
+        status: "PENDIENTE_DE_SINCRONIZAR",
+        domain,
+        records: [],
+        nextCursor: null,
+        notice: 'La tabla "gym_workout_sets" aún requiere aprobación y ejecución de la migración SQL de Fase 8 en Supabase.',
+      });
+    }
+    const rows = (data || []) as Array<Parameters<typeof gymRowToEnvelope>[1] & { id?: string }>;
+    const page = rows.slice(0, size);
+    const last = page.at(-1);
+    return NextResponse.json({
+      success: true,
+      synced: true,
+      status: "SINCRONIZADO",
+      domain,
+      records: page.map((row) => gymRowToEnvelope(userId, row)),
+      nextCursor: rows.length > size && last?.updated_at && last?.id ? `${last.updated_at}|${last.id}` : null,
+    }, { headers: { "cache-control": "private, no-store" } });
+  }
+
   const tableName =
-    domain === "gym_sets"
-      ? "gym_workout_sets"
-      : domain === "work_projects"
+    domain === "work_projects"
       ? "work_projects"
       : domain === "work_tasks"
       ? "work_project_tasks"
@@ -134,10 +178,7 @@ export async function GET(req: Request) {
     synced: true,
     status: "SINCRONIZADO",
     domain,
-    records:
-      domain === "gym_sets"
-        ? ((data || []) as Parameters<typeof gymRowToEnvelope>[1][]).map((row) => gymRowToEnvelope(userId, row))
-        : data || [],
+    records: data || [],
   });
 }
 

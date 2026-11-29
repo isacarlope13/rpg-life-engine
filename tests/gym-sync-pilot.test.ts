@@ -492,4 +492,55 @@ describe("Piloto Gimnasio (integración local: Sync Core + IndexedDB + PGlite RL
     assert.ok(sessionRes.reward_impact.transferred_gp > 0, "GP de sesión deportiva intacto");
     assert.ok(sessionRes.session.xp_earned > 0, "XP de sesión deportiva intacto");
   });
+
+  test("16. Paginación de registros activos (>100 series): recupera 125 series sin pérdida de historial", async () => {
+    const all125 = Array.from({ length: 125 }, (_, i) => ({
+      clientId: `active-set-${String(i + 1).padStart(3, "0")}`,
+      ownerId: OWNER_A,
+      domain: "gym_sets" as const,
+      version: 1,
+      updatedAt: new Date(Date.UTC(2026, 10, 29, 0, 0, i)).toISOString(),
+      deletedAt: null,
+      dataOrigin: "real_synced" as const,
+      payload: {
+        exerciseName: "Sentadilla",
+        setNumber: (i % 5) + 1,
+        reps: 10,
+        weightKg: 40,
+        rpe: 8,
+        completed: true,
+      },
+    }));
+
+    const calls: string[] = [];
+    const ctrl = new GymSyncController({
+      ownerId: OWNER_A,
+      store: new IndexedDbSyncStore(new IDBFactory(), "gym-active-125"),
+      cacheKv: makeKv(),
+      fetchFn: async (input) => {
+        calls.push(input);
+        const u = new URL(input, "http://127.0.0.1:3100");
+        const cursor = u.searchParams.get("cursor");
+        const page = cursor === "page-2" ? all125.slice(100) : all125.slice(0, 100);
+        const nextCursor = cursor === "page-2" ? null : "page-2";
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            synced: true,
+            status: "SINCRONIZADO",
+            domain: "gym_sets",
+            records: page,
+            nextCursor,
+          }),
+        };
+      },
+    });
+
+    const snap = await ctrl.hydrateFromCloud();
+    assert.equal(calls.length, 2, "debe solicitar 2 páginas para 125 registros activos");
+    assert.equal(snap.sets.length, 125, "todas las 125 series activas deben recuperarse sin truncamiento");
+    assert.equal(snap.state, "SAVED_CLOUD");
+  });
 });
