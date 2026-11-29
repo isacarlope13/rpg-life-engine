@@ -65,18 +65,30 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
   },
   {
     moduleId: "filet_studio",
-    label: "Filet Crochet Studio (Workspace)",
-    prefixes: ["oakhaven_filet_studio_"],
+    label: "Filet Crochet Studio (Workspace y Sync)",
+    exactKeys: ["oakhaven_crochet_patterns_local_backup_v1"],
+    prefixes: [
+      "oakhaven_filet_studio_",
+      "oakhaven_atelier_filet_studio_v1_",
+      "oakhaven_filet_sync_v1_",
+      "oakhaven_atelier_row_draft_v1_",
+    ],
   },
   {
     moduleId: "filet_historical_docs",
     label: "Filet — Documentos históricos digitalizados",
-    prefixes: ["oakhaven_filet_historical_docs_"],
+    prefixes: [
+      "oakhaven_filet_historical_docs_",
+      "oakhaven_atelier_historical_docs_v1_",
+    ],
   },
   {
     moduleId: "filet_guided",
     label: "Filet — Progreso guiado",
-    prefixes: ["oakhaven_filet_guided_progress_"],
+    prefixes: [
+      "oakhaven_filet_guided_progress_",
+      "oakhaven_atelier_filet_guided_v1_",
+    ],
   },
   {
     moduleId: "atelier_patterns",
@@ -86,13 +98,26 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
   {
     moduleId: "ink_notebooks",
     label: "OakHaven Ink (Cuadernos S Pen)",
+    exactKeys: ["oakhaven_ink_notebook_v1"],
     prefixes: ["oakhaven_ink_notebook_"],
   },
   {
     moduleId: "notes_and_journal",
-    label: "Notas personales, Diario y Cubos Rubik",
-    exactKeys: ["rpg_journal_history", "rpg_session_notes_general"],
-    prefixes: ["rpg_session_notes_", "rpg_cube_notebook_", "oakhaven_notes_"],
+    label: "Notas personales, Diario, Sesiones y Cubos Rubik",
+    exactKeys: [
+      "rpg_journal_history",
+      "rpg_session_notes_general",
+      "rpg_session_intelligence_history",
+      "rpg_offline_queue_v1",
+    ],
+    prefixes: [
+      "rpg_session_notes_",
+      "rpg_cube_notebook_",
+      "oakhaven_notes_",
+      "cozy_oakhaven_notes_v2_",
+      "rpg_universal_sessions_history_v5_",
+      "oakhaven_sync_queue_v1_",
+    ],
   },
   {
     moduleId: "calendar",
@@ -106,18 +131,38 @@ export const RECOVERY_FUNCTIONAL_ALLOWLIST: readonly AllowlistRule[] = [
       "oakhaven_custom_building_positions_v1",
       "oakhaven_bento_layout",
       "oakhaven_disabled_ai_skills_v1",
+      "oakhaven_village_camera_v4",
+      "oakhaven_weather_pref",
+      "oakhaven_ambient_motion_v5",
+      "oakhaven_sound_muted_pref",
+      "cozy_soundscape_preset",
+      "cozy_soundscape_vol",
     ],
-    prefixes: ["oakhaven_world_config_", "oakhaven_village_progression_"],
+    prefixes: [
+      "oakhaven_world_config_",
+      "oakhaven_village_progression_",
+      "rpg_village_progression_",
+    ],
   },
   {
     moduleId: "residents",
     label: "Residentes Cozy (Diario y ajustes)",
-    prefixes: ["oakhaven_resident_settings_", "oakhaven_resident_journal_"],
+    prefixes: [
+      "oakhaven_resident_settings_",
+      "oakhaven_resident_journal_",
+      "rpg_resident_settings_",
+      "rpg_resident_journal_",
+    ],
   },
   {
     moduleId: "skill_resources",
-    label: "Recursos locales de habilidades",
-    prefixes: ["oakhaven_skill_resources_", "oakhaven_building_library_"],
+    label: "Biblioteca privada y recursos locales de habilidades",
+    prefixes: [
+      "oakhaven_skill_resources_",
+      "oakhaven_building_library_",
+      "oakhaven_private_library_v2_",
+      "rpg_skill_resources_v4_",
+    ],
   },
 ];
 

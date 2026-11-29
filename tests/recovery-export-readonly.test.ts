@@ -30,13 +30,21 @@ describe("Release prioritario — Exportación de respaldo solo lectura", () => 
   test("inventario y exportación ejecutan 0 escrituras, excluyen secretos y verifican SHA-256", async () => {
     const storage = makeReadOnlyStorage({
       oakhaven_gym_sets_v1: JSON.stringify([{ id: "s1", exerciseName: "Sentadilla", reps: 10, weightKg: 40 }]),
+      oakhaven_atelier_filet_studio_v1_u1: JSON.stringify({ projects: [{ id: "p1" }] }),
+      oakhaven_atelier_filet_guided_v1_u1: JSON.stringify({ row: 4 }),
+      oakhaven_atelier_historical_docs_v1_u1: JSON.stringify([{ id: "doc1" }]),
+      cozy_oakhaven_notes_v2_u1: JSON.stringify([{ id: "n1", text: "Nota real" }]),
+      oakhaven_private_library_v2_u1: JSON.stringify([{ id: "b1", title: "Libro" }]),
+      oakhaven_cinema_local_backup_v1: JSON.stringify([{ id: "c1", title: "Película" }]),
+      oakhaven_ink_notebook_v1: JSON.stringify([{ id: "ink1" }]),
+      oakhaven_bank_accounts_v1: JSON.stringify([{ account: "SENSITIVE_BANK" }]),
       "sb-rauxyrqvebyupdbhfwdz-auth-token": JSON.stringify({ access_token: "SECRET_JWT" }),
       oakhaven_user_token: "SECRET_TOKEN",
     });
 
     const inv = inventoryLocalRecoveryData(storage);
-    assert.equal(inv.totalAllowedKeys, 1);
-    assert.equal(inv.totalExcludedKeys, 2);
+    assert.equal(inv.totalAllowedKeys, 8);
+    assert.equal(inv.totalExcludedKeys, 3);
     assert.equal(storage.writesAttempted, 0);
 
     const bundle = await exportLocalRecoveryBundle({
@@ -49,6 +57,9 @@ describe("Release prioritario — Exportación de respaldo solo lectura", () => 
     const json = JSON.stringify(bundle);
     assert.equal(json.includes("SECRET_JWT"), false);
     assert.equal(json.includes("SECRET_TOKEN"), false);
+    assert.equal(json.includes("SENSITIVE_BANK"), false);
+    assert.equal(json.includes("Nota real"), true);
+    assert.equal(json.includes("oakhaven_atelier_filet_studio_v1_u1"), true);
 
     const check = await validateAndVerifyRecoveryBundle(json);
     assert.equal(check.valid, true);
