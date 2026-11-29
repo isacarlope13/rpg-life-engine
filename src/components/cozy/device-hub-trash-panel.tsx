@@ -32,6 +32,8 @@ const BLOCK1_LABELS: Record<ReleaseBDomain, string> = {
   wishlist_items: "Wishlist",
   ink_notebooks: "Cuaderno Ink",
   ink_pages: "Página Ink",
+  rubik_solves: "Solve Rubik",
+  learning_resources: "Recurso Estudio",
 };
 
 const UNIVERSAL_TRASH_DOMAINS: ReleaseBDomain[] = [
@@ -46,6 +48,8 @@ const UNIVERSAL_TRASH_DOMAINS: ReleaseBDomain[] = [
   "wishlist_items",
   "ink_notebooks",
   "ink_pages",
+  "rubik_solves",
+  "learning_resources",
 ];
 
 export function DeviceHubTrashPanel({ ownerId }: { ownerId?: string }) {

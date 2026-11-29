@@ -443,3 +443,58 @@ export function buildSelectiveRecoveryPlan(
     toReject,
   };
 }
+
+export interface RecoveryImportReceipt {
+  receiptId: string;
+  executedAt: string;
+  ownerId: string;
+  imported: string[];
+  replayed: string[];
+  failed: Array<{ key: string; reason: string }>;
+  partialFailure: boolean;
+}
+
+/**
+ * Ejecuta una importación histórica selectiva e idempotente con recibo trazable y recuperación
+ * ante fallos parciales. Exige aprobación explícita (`explicitOwnerApproval === true`) y
+ * rechaza registros sin titularidad verificada.
+ */
+export async function executeSelectiveRecoveryImport(params: {
+  ownerId: string;
+  plan: SelectiveRecoveryPlan;
+  explicitOwnerApproval: boolean;
+  ownershipVerified: boolean;
+  applyItem: (item: ModuleReconciliationItem) => Promise<{ status: "imported" | "replayed" | "failed"; reason?: string }>;
+  nowIso?: () => string;
+}): Promise<RecoveryImportReceipt> {
+  if (!params.explicitOwnerApproval) {
+    throw new Error("Aprobación explícita del propietario requerida antes de importar.");
+  }
+  if (!params.ownershipVerified) {
+    throw new Error("No se pueden importar automáticamente registros sin titularidad verificada.");
+  }
+  const imported: string[] = [];
+  const replayed: string[] = [];
+  const failed: Array<{ key: string; reason: string }> = [];
+
+  for (const item of params.plan.toImport) {
+    try {
+      const outcome = await params.applyItem(item);
+      if (outcome.status === "imported") imported.push(item.key);
+      else if (outcome.status === "replayed") replayed.push(item.key);
+      else failed.push({ key: item.key, reason: outcome.reason ?? "Error no especificado." });
+    } catch (err) {
+      failed.push({ key: item.key, reason: err instanceof Error ? err.message : "Fallo de red." });
+    }
+  }
+
+  return {
+    receiptId: `rec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    executedAt: (params.nowIso ?? (() => new Date().toISOString()))(),
+    ownerId: params.ownerId,
+    imported,
+    replayed,
+    failed,
+    partialFailure: failed.length > 0,
+  };
+}

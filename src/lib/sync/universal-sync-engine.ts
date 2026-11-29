@@ -27,6 +27,8 @@ export type SyncEntityDomain =
   | "wishlist_items"
   | "ink_notebooks"
   | "ink_pages"
+  | "rubik_solves"
+  | "learning_resources"
   | "rubik_cubes";
 
 export type SyncStatusLabel =

@@ -21,7 +21,9 @@ export type ReleaseBDomain =
   | "cinema_entries"
   | "wishlist_items"
   | "ink_notebooks"
-  | "ink_pages";
+  | "ink_pages"
+  | "rubik_solves"
+  | "learning_resources";
 
 export interface UniversalStoredRow {
   ownerId: string;
@@ -210,6 +212,31 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
       strokes: Array.isArray(raw.strokes) ? raw.strokes.slice(0, 5000) : [],
       textBlocks: Array.isArray(raw.textBlocks ?? raw.text_blocks) ? ((raw.textBlocks ?? raw.text_blocks) as unknown[]).slice(0, 500) : [],
       attachments: Array.isArray(raw.attachments) ? raw.attachments.slice(0, 100) : [],
+    };
+  }
+  if (domain === "rubik_solves") {
+    return {
+      cubeType: String(raw.cubeType ?? raw.cube_type ?? "3x3").slice(0, 20),
+      cubeModel: typeof (raw.cubeModel ?? raw.cube_model) === "string" ? String(raw.cubeModel ?? raw.cube_model).slice(0, 100) : null,
+      timeSeconds: Math.max(0.01, Number(raw.timeSeconds ?? raw.time_seconds) || 0.01),
+      penalty: ["NONE", "+2", "DNF"].includes(String(raw.penalty).toUpperCase()) ? String(raw.penalty).toUpperCase() : "NONE",
+      scramble: String(raw.scramble ?? "").slice(0, 400),
+      isPb: Boolean(raw.isPb ?? raw.is_pb),
+      ao5After: raw.ao5After !== undefined && raw.ao5After !== null ? Number(raw.ao5After) : raw.ao5_after !== undefined && raw.ao5_after !== null ? Number(raw.ao5_after) : null,
+      ao12After: raw.ao12After !== undefined && raw.ao12After !== null ? Number(raw.ao12After) : raw.ao12_after !== undefined && raw.ao12_after !== null ? Number(raw.ao12_after) : null,
+      algorithmPracticed: typeof (raw.algorithmPracticed ?? raw.algorithm_practiced) === "string" ? String(raw.algorithmPracticed ?? raw.algorithm_practiced).slice(0, 120) : null,
+    };
+  }
+  if (domain === "learning_resources") {
+    const rawTags = Array.isArray(raw.tags) ? raw.tags.slice(0, 30) : [];
+    return {
+      buildingId: String(raw.buildingId ?? raw.building_id ?? "biblioteca").slice(0, 60),
+      resourceCategory: String(raw.resourceCategory ?? raw.resource_category ?? "study").slice(0, 60),
+      title: String(raw.title ?? "Recurso").trim().slice(0, 180) || "Recurso",
+      description: String(raw.description ?? "").slice(0, 2000),
+      externalUrl: typeof (raw.externalUrl ?? raw.external_url) === "string" ? String(raw.externalUrl ?? raw.external_url).slice(0, 500) : null,
+      tags: rawTags.map((t) => String(t).trim().slice(0, 40)).filter(Boolean),
+      progressPercent: Math.max(0, Math.min(100, Math.floor(Number(raw.progressPercent ?? raw.progress_percent) || 0))),
     };
   }
   // reading_books
@@ -471,6 +498,8 @@ const DOMAIN_META: Record<ReleaseBDomain, { table: string; rpc: string; searchCo
   wishlist_items: { table: "wishlist_items", rpc: "apply_wishlist_item", searchCol: "name" },
   ink_notebooks: { table: "ink_notebooks", rpc: "apply_ink_notebook", searchCol: "title" },
   ink_pages: { table: "ink_pages", rpc: "apply_ink_page", searchCol: "title" },
+  rubik_solves: { table: "rubik_solves", rpc: "apply_rubik_solve", searchCol: "cube_type" },
+  learning_resources: { table: "building_resources", rpc: "apply_learning_resource", searchCol: "title" },
 };
 
 function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): UniversalStoredRow {
@@ -620,6 +649,32 @@ function payloadToRpcFields(domain: ReleaseBDomain, payload: Record<string, unkn
       strokes: payload.strokes ?? [],
       text_blocks: payload.textBlocks ?? [],
       attachments: payload.attachments ?? [],
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "rubik_solves") {
+    return {
+      cube_type: payload.cubeType ?? "3x3",
+      cube_model: payload.cubeModel ?? null,
+      time_seconds: payload.timeSeconds ?? 0.01,
+      penalty: payload.penalty ?? "NONE",
+      scramble: payload.scramble ?? "",
+      is_pb: payload.isPb ?? false,
+      ao5_after: payload.ao5After ?? null,
+      ao12_after: payload.ao12After ?? null,
+      algorithm_practiced: payload.algorithmPracticed ?? null,
+      deleted_at: deletedAt,
+    };
+  }
+  if (domain === "learning_resources") {
+    return {
+      building_id: payload.buildingId ?? "biblioteca",
+      resource_category: payload.resourceCategory ?? "study",
+      title: payload.title ?? "Recurso",
+      description: payload.description ?? "",
+      external_url: payload.externalUrl ?? null,
+      tags: payload.tags ?? [],
+      progress_percent: payload.progressPercent ?? 0,
       deleted_at: deletedAt,
     };
   }
