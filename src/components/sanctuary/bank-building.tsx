@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
+import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
+import {
+  createBrowserDomainController,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 import {
   Landmark,
   Wallet,
@@ -112,10 +117,136 @@ export function BankBuilding({
   const [editingAccount, setEditingAccount] = useState<BankAccountRecord | null>(null);
   const [editAccountBalance, setEditAccountBalance] = useState<number>(0);
 
-  // Wishlist Engine State
+  // Wishlist Engine State + UniversalDomainSyncController (sin alterar COP, GP ni XP)
+  const ownerId = useSessionIdentity();
+  const wishlistCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const [wishlistSyncState, setWishlistSyncState] = useState<string>("LOCAL");
   const [wishlistItems, setWishlistItems] = useState<DualWishlistItem[]>(
     defaultWishlistDualEngine.getItems()
   );
+  const [newWishName, setNewWishName] = useState("");
+  const [newWishCostGp, setNewWishCostGp] = useState("500");
+  const [newWishPriority, setNewWishPriority] = useState("2");
+  const [editingWishId, setEditingWishId] = useState<string | null>(null);
+  const [editingWishName, setEditingWishName] = useState("");
+
+  const mergeWishlistWithCloud = (ctrl: UniversalDomainSyncController | null): DualWishlistItem[] => {
+    const map = new Map<string, DualWishlistItem>();
+    for (const item of defaultWishlistDualEngine.getItems()) map.set(item.id, item);
+    if (ctrl) {
+      for (const env of ctrl.listActive()) {
+        const p = env.payload as Record<string, unknown>;
+        const existing = map.get(env.clientId);
+        const prioNum = Math.max(1, Math.min(5, Math.floor(Number(p.priority ?? existing?.priority ?? 3))));
+        const costGp = Math.max(1, Math.floor(Number(p.costGp ?? existing?.costGp ?? 100)));
+        map.set(env.clientId, {
+          id: env.clientId,
+          name: String(p.name ?? existing?.name ?? "Deseo"),
+          costGp,
+          priceCop: existing?.priceCop ?? costGp * 50,
+          priority: existing?.priority ?? prioNum,
+          isRedeemed: Boolean(p.isRedeemed ?? existing?.isRedeemed ?? false),
+        });
+      }
+      for (const deleted of ctrl.listTrash()) {
+        map.delete(deleted.clientId);
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    (async () => {
+      const ctrl = await createBrowserDomainController(ownerId, "wishlist_items", safeLocalStorage);
+      if (cancelled) return;
+      wishlistCtrlRef.current = ctrl;
+      await ctrl.pullFromCloud();
+      if (cancelled) return;
+      setWishlistItems(mergeWishlistWithCloud(ctrl));
+      setWishlistSyncState("SAVED_CLOUD");
+    })();
+    const onOnline = () => {
+      void wishlistCtrlRef.current?.flush().then(async () => {
+        if (!wishlistCtrlRef.current) return;
+        await wishlistCtrlRef.current.pullFromCloud();
+        setWishlistItems(mergeWishlistWithCloud(wishlistCtrlRef.current));
+        setWishlistSyncState("SAVED_CLOUD");
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ownerId]);
+
+  const handleCreateWishlistItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newWishName.trim();
+    if (!trimmed) return;
+    const costGp = Math.max(1, Math.floor(Number(newWishCostGp) || 100));
+    const priorityNum = Math.max(1, Math.min(5, Math.floor(Number(newWishPriority) || 2)));
+    const clientId = `wish-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (wishlistCtrlRef.current) {
+      const res = await wishlistCtrlRef.current.create(clientId, {
+        name: trimmed,
+        costGp,
+        priority: priorityNum,
+        category: "wishlist",
+        notes: "",
+        isRedeemed: false,
+        redeemedAt: null,
+      });
+      setWishlistSyncState(res.syncState);
+      setWishlistItems(mergeWishlistWithCloud(wishlistCtrlRef.current));
+    } else {
+      setWishlistItems((prev) => [
+        ...prev,
+        { id: clientId, name: trimmed, costGp, priceCop: costGp * 50, priority: priorityNum, isRedeemed: false },
+      ]);
+    }
+    setNewWishName("");
+    setNotification({ type: "success", message: `Deseo "${trimmed}" guardado en la Wishlist sincronizada.` });
+  };
+
+  const handleSaveEditWishlistItem = async (item: DualWishlistItem) => {
+    const trimmed = editingWishName.trim();
+    if (!trimmed) return;
+    if (wishlistCtrlRef.current) {
+      const exists = wishlistCtrlRef.current.listActive().some((e) => e.clientId === item.id);
+      const payload = {
+        name: trimmed,
+        costGp: Math.max(1, item.costGp),
+        priority: Math.max(1, Math.min(5, Math.floor(Number(item.priority) || 3))),
+        category: "wishlist",
+        notes: "",
+        isRedeemed: item.isRedeemed,
+        redeemedAt: item.isRedeemed ? new Date().toISOString() : null,
+      };
+      const res = exists
+        ? await wishlistCtrlRef.current.edit(item.id, payload)
+        : await wishlistCtrlRef.current.create(item.id, payload);
+      setWishlistSyncState(res.syncState);
+      setWishlistItems(mergeWishlistWithCloud(wishlistCtrlRef.current));
+    } else {
+      setWishlistItems((prev) => prev.map((w) => (w.id === item.id ? { ...w, name: trimmed } : w)));
+    }
+    setEditingWishId(null);
+    setEditingWishName("");
+  };
+
+  const handleDeleteWishlistItem = async (item: DualWishlistItem) => {
+    if (wishlistCtrlRef.current && wishlistCtrlRef.current.listActive().some((e) => e.clientId === item.id)) {
+      const res = await wishlistCtrlRef.current.softDelete(item.id);
+      setWishlistSyncState(res.syncState);
+      setWishlistItems(mergeWishlistWithCloud(wishlistCtrlRef.current));
+    } else {
+      setWishlistItems((prev) => prev.filter((w) => w.id !== item.id));
+    }
+    setNotification({ type: "success", message: `"${item.name}" movido a la Papelera Global.` });
+  };
 
   // Filtros de transacciones
   const [searchTxQuery, setSearchTxQuery] = useState("");
@@ -406,7 +537,20 @@ export function BankBuilding({
         type: "success",
         message: `¡Canje exitoso de '${item.name}'! Se reservaron $${result.deductedCashCop.toLocaleString("es-CO")} COP y ${result.deductedGp} GP.`,
       });
-      setWishlistItems(defaultWishlistDualEngine.getItems());
+      setWishlistItems(mergeWishlistWithCloud(wishlistCtrlRef.current));
+      if (wishlistCtrlRef.current) {
+        const exists = wishlistCtrlRef.current.listActive().some((e) => e.clientId === item.id);
+        const payload = {
+          name: item.name,
+          costGp: Math.max(1, item.costGp),
+          priority: Math.max(1, Math.min(5, Math.floor(Number(item.priority) || 3))),
+          category: "wishlist",
+          notes: "",
+          isRedeemed: true,
+          redeemedAt: new Date().toISOString(),
+        };
+        void (exists ? wishlistCtrlRef.current.edit(item.id, payload) : wishlistCtrlRef.current.create(item.id, payload)).catch(() => {});
+      }
     } else {
       triggerHaptic("warning");
       setNotification({
@@ -1157,7 +1301,50 @@ export function BankBuilding({
           TAB 4: WISHLIST DUAL CON DOBLE CANDADO (3.9)
          ========================================================================= */}
       {activeTab === "wishlist" && (
-        <div className="space-y-6">
+        <div className="space-y-6" data-wishlist-sync-state={wishlistSyncState}>
+          <form
+            onSubmit={(e) => void handleCreateWishlistItem(e)}
+            className="rounded-3xl border-4 border-[#3A2E2B] bg-[#FFFDF8] p-4 shadow-[0_4px_0_#3A2E2B] flex flex-wrap items-end gap-2"
+          >
+            <div className="flex-1 min-w-[180px]">
+              <label className="text-[10px] font-black uppercase text-[#795548] block">Nuevo deseo (Wishlist sincronizada)</label>
+              <input
+                type="text"
+                aria-label="Nombre del deseo"
+                value={newWishName}
+                onChange={(e) => setNewWishName(e.target.value)}
+                placeholder="Ej. Libro edición especial, ovillo merino..."
+                className="mt-1 w-full rounded-xl border-2 border-[#3A2E2B]/30 bg-white px-3 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              />
+            </div>
+            <div className="w-24">
+              <label className="text-[10px] font-black uppercase text-[#795548] block">Costo GP</label>
+              <input
+                type="number"
+                min={1}
+                aria-label="Costo GP del deseo"
+                value={newWishCostGp}
+                onChange={(e) => setNewWishCostGp(e.target.value)}
+                className="mt-1 w-full rounded-xl border-2 border-[#3A2E2B]/30 bg-white px-2 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              />
+            </div>
+            <div className="w-24">
+              <label className="text-[10px] font-black uppercase text-[#795548] block">Prioridad</label>
+              <select
+                aria-label="Prioridad del deseo"
+                value={newWishPriority}
+                onChange={(e) => setNewWishPriority(e.target.value)}
+                className="mt-1 w-full rounded-xl border-2 border-[#3A2E2B]/30 bg-white px-2 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              >
+                <option value="1">Alta (1)</option>
+                <option value="2">Media (2)</option>
+                <option value="3">Baja (3)</option>
+              </select>
+            </div>
+            <CozyButton type="submit" variant="forest" size="sm" icon={<Plus className="h-3.5 w-3.5" />}>
+              Agregar deseo
+            </CozyButton>
+          </form>
           <div className="rounded-3xl border-4 border-[#3A2E2B] bg-[#FFFDF8] p-5 shadow-[0_5px_0_#3A2E2B] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div>
               <h3 className="text-base font-black text-[#3A2E2B] flex items-center gap-2">
@@ -1216,7 +1403,47 @@ export function BankBuilding({
                       )}
                     </div>
 
-                    <h4 className="text-sm font-black text-[#3A2E2B]">{item.name}</h4>
+                    {editingWishId === item.id ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          aria-label="Editar nombre del deseo"
+                          value={editingWishName}
+                          onChange={(e) => setEditingWishName(e.target.value)}
+                          className="w-full rounded-lg border border-[#3A2E2B]/40 bg-white px-2 py-1 text-xs font-bold text-[#3A2E2B]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditWishlistItem(item)}
+                          className="rounded-lg bg-[#314C3C] px-2 py-1 text-[10px] font-black text-white cursor-pointer"
+                        >
+                          Guardar
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-sm font-black text-[#3A2E2B]">{item.name}</h4>
+                        <div className="flex items-center gap-2 shrink-0 text-[10px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingWishId(item.id);
+                              setEditingWishName(item.name);
+                            }}
+                            className="underline text-[#314C3C] cursor-pointer"
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteWishlistItem(item)}
+                            className="underline text-rose-700 cursor-pointer"
+                          >
+                            Eliminar
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Doble Candado */}

@@ -34,6 +34,7 @@ import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
 import { safeLocalStorage } from "@/lib/storage-safe";
 import {
   createBrowserDomainController,
+  type DomainSyncedEntity,
   type UniversalDomainSyncController,
 } from "@/lib/sync/adapters/universal-domain-controller";
 import { CozyButton, CozyNotification } from "@/components/cozy/ui";
@@ -91,15 +92,42 @@ export function ClubPuzzlesBuilding({
   const practiceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const ownerId = useSessionIdentity();
   const rubikCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const [cloudSolves, setCloudSolves] = useState<DomainSyncedEntity[]>([]);
+  const [rubikSyncState, setRubikSyncState] = useState<string>("LOCAL");
 
   useEffect(() => {
     if (!ownerId) return;
     let cancelled = false;
-    void createBrowserDomainController(ownerId, "rubik_solves", safeLocalStorage).then((ctrl) => {
-      if (!cancelled) rubikCtrlRef.current = ctrl;
-    });
-    return () => { cancelled = true; };
+    (async () => {
+      const ctrl = await createBrowserDomainController(ownerId, "rubik_solves", safeLocalStorage);
+      if (cancelled) return;
+      rubikCtrlRef.current = ctrl;
+      await ctrl.pullFromCloud();
+      if (cancelled) return;
+      setCloudSolves(ctrl.listActive());
+      setRubikSyncState("SAVED_CLOUD");
+    })();
+    const onOnline = () => {
+      void rubikCtrlRef.current?.flush().then(async () => {
+        if (!rubikCtrlRef.current) return;
+        await rubikCtrlRef.current.pullFromCloud();
+        setCloudSolves(rubikCtrlRef.current.listActive());
+        setRubikSyncState("SAVED_CLOUD");
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
   }, [ownerId]);
+
+  const handleDeleteCloudSolve = async (clientId: string) => {
+    if (!rubikCtrlRef.current) return;
+    const res = await rubikCtrlRef.current.softDelete(clientId);
+    setRubikSyncState(res.syncState);
+    setCloudSolves(rubikCtrlRef.current.listActive());
+  };
 
   // Notas del cubo (Arsenal Hardware)
   const [cubeTensionNotes, setCubeTensionNotes] = useState("");
@@ -248,7 +276,7 @@ export function ClubPuzzlesBuilding({
     try {
       const solveTime = Number(manualSolveSec) || 18.5;
       if (rubikCtrlRef.current) {
-        void rubikCtrlRef.current.create(`solve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, {
+        const res = await rubikCtrlRef.current.create(`solve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, {
           cubeType,
           cubeModel: activeHardwareCube?.model_name ?? null,
           timeSeconds: solveTime,
@@ -258,7 +286,9 @@ export function ClubPuzzlesBuilding({
           ao5After: rubikStats.ao5_seconds ?? null,
           ao12After: rubikStats.ao12_seconds ?? null,
           algorithmPracticed: rubikAlgInput,
-        }).catch(() => {});
+        });
+        setRubikSyncState(res.syncState);
+        setCloudSolves(rubikCtrlRef.current.listActive());
       }
       await onSubmitDirectSkillSession({
         domain: "rubik",
@@ -751,10 +781,44 @@ export function ClubPuzzlesBuilding({
               </div>
             </div>
 
-            <div>
+            <div data-rubik-sync-state={rubikSyncState}>
               <span className="text-xs font-semibold text-slate-300">
-                Historial Reciente de Solves ({cubeType}):
+                Historial Reciente de Solves ({cubeType}) · Sincronizados ({cloudSolves.filter((c) => String((c.payload as Record<string, unknown>).cubeType ?? "3x3") === cubeType).length}):
               </span>
+              {cloudSolves.filter((c) => String((c.payload as Record<string, unknown>).cubeType ?? "3x3") === cubeType).length > 0 && (
+                <div className="mt-2 space-y-1.5">
+                  {cloudSolves
+                    .filter((c) => String((c.payload as Record<string, unknown>).cubeType ?? "3x3") === cubeType)
+                    .slice(0, 10)
+                    .map((env) => {
+                      const p = env.payload as Record<string, unknown>;
+                      const secs = Number(p.timeSeconds ?? 0);
+                      const pen = String(p.penalty ?? "NONE");
+                      return (
+                        <div
+                          key={env.clientId}
+                          className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-slate-900/80 px-3 py-1.5 text-xs"
+                        >
+                          <div>
+                            <span className="font-mono font-bold text-emerald-300">
+                              {pen === "DNF" ? `DNF (${secs.toFixed(2)}s)` : `${secs.toFixed(2)}s`}
+                            </span>
+                            {p.algorithmPracticed ? (
+                              <span className="ml-2 text-[10px] text-slate-400">{String(p.algorithmPracticed)}</span>
+                            ) : null}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCloudSolve(env.clientId)}
+                            className="text-[10px] underline text-rose-400 cursor-pointer"
+                          >
+                            Eliminar
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
               <div className="mt-2 max-h-56 space-y-2 overflow-auto pr-1">
                 {activeRubikStats.recent_solves.length === 0 ? (
                   <p className="text-xs text-slate-500">

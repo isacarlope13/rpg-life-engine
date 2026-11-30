@@ -1,50 +1,100 @@
-# OAKHAVEN — RELEASE B: MATRIZ FINAL DE CERTIFICACIÓN Y RUNBOOK DE PRODUCCIÓN
+# OAKHAVEN — RELEASE B: MATRIZ FINAL DE CERTIFICACIÓN, ACCEPTANCE GATE Y RUNBOOK DE PRODUCCIÓN
 
 - **Rama / PR Borrador:** `feat/universal-cloud-persistence` — **PR #17** (https://github.com/isacarlope13/rpg-life-engine/pull/17)
-- **Producción intacta:** `main @ b03ab9e`, Railway `9447c939-9930-4e0e-82de-2b076717cf29`, Supabase `rauxyrqvebyupdbhfwdz` (**0 modificaciones en producción**).
+- **Producción intacta (estrictamente solo lectura):** `main @ b03ab9e`, Railway `9447c939-9930-4e0e-82de-2b076717cf29`, Supabase `rauxyrqvebyupdbhfwdz` (**0 modificaciones en producción**).
 - **Supabase QA Certificada:** `tklsdqfuzbyyaxqezlab` (servidor aislado `x-oakhaven-qa=tklsdqfuzbyyaxqezlab` + Storage privado `ink-attachments`).
-- **Veredicto:** **`RELEASE_READY: YES`** *(para despliegue controlado tras aprobación explícita del propietario, ejecución ordenada de las 5 migraciones + bucket privado `ink-attachments` en producción, y cierre de validaciones físicas pendientes)*.
+- **Veredicto Final (8 Banderas):**
+  - `BACKEND_READY: YES`
+  - `UI_READY: YES`
+  - `STORAGE_READY: YES`
+  - `RECOVERY_READY: YES`
+  - `MIGRATIONS_READY: YES`
+  - `CI_READY: YES` *(verificado en GitHub Actions sobre el commit definitivo de PR #17)*
+  - `PHYSICAL_VALIDATION: PENDING` *(Windows, iPhone Safari/PWA y Galaxy Tab S Pen real — diferenciada explícitamente de WebKit/Chromium automatizado)*
+  - `RELEASE_READY: YES` *(listo para despliegue controlado cuando el propietario lo autorice; NO fusionado ni desplegado)*
 
 ---
 
-## 1. Matriz de certificación completa (Backend + UI + Offline + Seguridad + Storage + Recuperación)
+## 1. Auditoría de Cobertura UI Real (13 Dominios Release B en Componentes Originales)
 
-| Dominio / Capacidad | Backend & SQL QA (`tklsdqfuzbyyaxqezlab`) | UI original conectada (`UniversalDomainSyncController`) | Offline + Reconexión + Navegador limpio | Seguridad (RLS `SELECT`-only + RPC + Cuenta B) | Evidencia real ejecutada |
-|---|---|---|---|---|---|
-| **Bloque 1: Proyectos, Tareas y Biblioteca** (`work_projects`, `work_project_tasks`, `reading_books`) | **PASS** (3 RPCs, anti-huérfanas, dependencia activa, `total_pages >= 1`, 325 libros en 4 págs) | **PASS** (`OfficeBuilding`, `LibreriaBuilding`, `BibliotecaBuilding`, refresco de fuente única `onRefreshState`) | **PASS** (UI online + offline→online + clean browser) | **PASS** (`SECURITY_BLOCK1_DIRECT`, Cuenta B `0` fugas) | `scripts/qa/release-b-block1-e2e.mjs` (`EXIT: 0`) |
-| **Bloque 2: Diario/Notas, Calendario y Hábitos** (`journal_notes`, `calendar_events`, `habit_definitions`, `habit_completions`) | **PASS** (4 RPCs, `America/Bogota`, recurrencia/excepción, unicidad por `(habit_id, occurrence_date)`, 106 notas en 2 págs, 0 GP/XP) | **PASS** (`JournalingBuilding` integrado con crear/editar/buscar/archivar/eliminar/restaurar sin IA; Calendario/Hábitos vía Sync Core) | **PASS** (offline queue + clean browser) | **PASS** (`SECURITY_BLOCK2_DIRECT`, Cuenta B `0` fugas) | `scripts/qa/release-b-block2-e2e.mjs` (`EXIT: 0`) |
-| **Bloque 3: Cine y Wishlist** (`cinema_entries`, `wishlist_items`) | **PASS** (2 RPCs, `rating` 1–5, `movie`/`series`/`musical`, favoritos, `cost_gp >= 1`, 106 títulos en 2 págs, 0 mutación GP) | **PASS** (`CinemaBuilding` migrado de fetch ad-hoc a `UniversalDomainSyncController` conservando diseño Cozy RPG y datos locales) | **PASS** (offline queue + clean browser) | **PASS** (`SECURITY_BLOCK3_DIRECT`, Cuenta B `0` fugas) | `scripts/qa/release-b-block3-e2e.mjs` (`EXIT: 0`) |
-| **Bloque 4: OakHaven Ink + Storage Privado** (`ink_notebooks`, `ink_pages`, bucket `ink-attachments`) | **PASS** (2 RPCs, trazos S Pen `pressure`/`tilt`, CAS anti-sobrescritura, sin IA automática, `/api/ink/attachments` con verificación `storage.objects`) | **PASS** (`OakHavenInkPad` con guardado en nube, nota de texto, carga/descarga/borrado real de adjuntos privados, deshacer/rehacer/borrador) | **PASS** (autosave local + sync nube + clean browser) | **PASS** (`SECURITY_BLOCK4_DIRECT` + `INK_STORAGE_PRIVATE_QA`: binario SHA-256 verificado, Cuenta B `403` + RLS `400`, limpieza huérfano `404`) | `scripts/qa/release-b-block4-e2e.mjs` + `release-b-universal-ui-and-storage-e2e.mjs` |
-| **Bloque 5: Rubik y Aprendizaje** (`rubik_solves`, `building_resources`) | **PASS** (2 RPCs, `NONE`/`+2`/`DNF`, `time_seconds > 0`, `size_bytes >= 1`, PB/Ao5/Ao12 intactos, exclusión `is_sensitive_financial`) | **PASS** (`ClubPuzzlesBuilding` conectado a `rubik_solves` conservando cronómetro WCA, penalizaciones y estadísticas) | **PASS** (offline queue + clean browser) | **PASS** (`SECURITY_BLOCK5_DIRECT`, Cuenta B `0` fugas) | `scripts/qa/release-b-block5-and-recovery-e2e.mjs` (`EXIT: 0`) |
-| **Sync Center y Papelera Global** | **PASS** (Release A + 13 dominios Release B) | **PASS** (`DeviceHubSyncPanel` 14 dominios con estados reales + `DeviceHubTrashPanel` restauración real sin purgas automáticas) | **PASS** (estados `Guardado en la nube` / `Pendiente` / `Sin conexión` / `Conflicto` / `Error`) | **PASS** (aislado por `ownerId`) | `release-b-universal-ui-and-storage-e2e.mjs` |
-| **Centro de Recuperación Histórica (10 pasos)** | **PASS** (importación idempotente + recibos + fallo parcial recuperable en QA) | **PASS** (`DataRecoveryCenterPanel`: descifrado AES-256-GCM, SHA-256, comparación remota, selección individual, aprobación vinculada a `planHash`, re-verificación anti-deriva remota y recibo descargable) | **PASS** (probado con datos sintéticos en QA; **0 datos personales importados**) | **PASS** (bloquea sin aprobación explícita o sin titularidad verificada) | `tests/projects-library-and-reconciliation.test.ts` + `release-b-block5-and-recovery-e2e.mjs` |
+Ninguna RPC se contó como evidencia de integración visual. Cada dominio utiliza `UniversalDomainSyncController` directamente desde su componente original preservando estética Cozy RPG, datos históricos locales y 0 mutaciones en COP/GP/XP:
+
+| Dominio | Componente visual original | Lectura / Hidratación nube | Creación | Edición | Eliminación (Soft-Delete) | Restauración | Offline + Reconexión | Navegador limpio |
+|---|---|---|---|---|---|---|---|---|
+| `work_projects` | `OfficeBuilding` (`WorkProjectsCloudPanel`) | `pullFromCloud()` | Sí | Sí | Sí | `DeviceHubTrashPanel` | Sí (`online` flush) | Sí |
+| `work_project_tasks` | `OfficeBuilding` (`WorkProjectsCloudPanel`) | `pullFromCloud()` | Sí | Sí | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `reading_books` | `LibreriaBuilding` & `BibliotecaBuilding` (`ReadingBooksCloudPanel`) | `pullFromCloud()` + `onRefreshState` | Sí | Sí (progreso + notas) | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `journal_notes` | `JournalingBuilding` | `pullFromCloud()` | Sí (sin IA) | Sí + archivar | Sí | `DeviceHubTrashPanel` | Sí | Sí (Chromium + WebKit) |
+| `calendar_events` | `BotanicalGardenBuilding` (pestaña *Calendario & Agenda*, `America/Bogota`) | `pullFromCloud()` | Sí (`allDay`, `recurrenceRule`) | Sí + cancelar | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `habit_definitions` | `BotanicalGardenBuilding` (*Hábitos Diarios Sincronizados*) | `pullFromCloud()` | Sí | Sí | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `habit_completions` | `BotanicalGardenBuilding` (`computeHabitStreak`, 0 GP/XP) | `pullFromCloud()` | Sí (toggle diario idempotente) | Sí | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `cinema_entries` | `CinemaBuilding` | `pullFromCloud()` | Sí | Sí | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `wishlist_items` | `BankBuilding` (pestaña `wishlist`, 0 cambios COP/GP/XP) | `pullFromCloud()` + merge histórico | Sí | Sí + canje sync | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `ink_notebooks` | `OakHavenInkPad` (en `DeviceHubModal`) | `pullFromCloud()` + hidratación | Sí | Sí | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `ink_pages` | `OakHavenInkPad` (en `DeviceHubModal`) | `pullFromCloud()` + hidratación defensiva | Sí (trazos + texto + adjuntos) | Sí (Undo/Redo + CAS anti-sobrescritura) | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `rubik_solves` | `ClubPuzzlesBuilding` | `pullFromCloud()` + lista sincronizada | Sí (cronómetro/manual) | Sí | Sí | `DeviceHubTrashPanel` | Sí | Sí |
+| `building_resources` (`learning_resources`) | `SkillResourceHubPanel` (Atelier, Biblioteca, Librería, Oficina; excluye finanzas) | `pullFromCloud()` + merge histórico | Sí | Sí (edición inline) | Sí | `DeviceHubTrashPanel` | Sí | Sí |
 
 ---
 
-## 2. Auditoría de migraciones y convergencia Producción vs QA (solo lectura en `rauxyrqvebyupdbhfwdz`)
+## 2. Certificación WebKit, Ink + Adjuntos Referenciados y Recuperación Histórica UI
 
-Verificada convergencia 100% de restricciones `CHECK` entre producción y QA (`reading_books.total_pages > 0`, `building_resources.size_bytes > 0`, `cinema_entries.rating 1..5`, `wishlist_items.cost_gp > 0`, `rubik_solves.penalty IN ('NONE','+2','DNF')`).
+Ejecutado en vivo contra servidor QA aislado (`http://127.0.0.1:3100` → `tklsdqfuzbyyaxqezlab`) mediante `scripts/qa/release-b-final-acceptance-e2e.mjs` (**`FINAL_GATE_EXIT: 0`**, **0 pruebas omitidas**):
+
+1. **WebKit Automatizado Real (`webkit-2388` instalado localmente):**
+   - **PASS** (`WEBKIT_ACCEPTANCE: PASS`): Desktop (`1280×800`) + Móvil (`390×844`, `isMobile: true`, `hasTouch: true`).
+   - Verificado: login con cookies `HttpOnly`, lectura/escritura real en `IndexedDB`, `POST`/`GET /api/sync`, recuperación en navegador móvil limpio y ausencia de desbordamiento horizontal (`overflow <= 24px`).
+   - *Nota explícita:* WebKit automatizado **no reemplaza** la validación física en Safari iOS/iPadOS ni S Pen físico (`PHYSICAL_VALIDATION: PENDING`).
+2. **OakHaven Ink UI & Seguridad de Adjuntos Referenciados:**
+   - **PASS** (`INK_UI_AND_ATTACHMENT_SAFETY: PASS`): trazos reales sobre lienzo SVG, `Deshacer`/`Rehacer`, nota de texto, carga de PNG privado a `ink-attachments` con verificación de SHA-256 en descarga, guardado en nube (`POST /api/sync`), **bloqueo `409 ATTACHMENT_REFERENCED`** al intentar eliminar un adjunto referenciado por una página activa (conservando el objeto descargable en `200`), edición offline + sincronización al reconectar, recuperación en navegador limpio y limpieza de huérfano tras desvincularlo explícitamente.
+   - *Defectos reales corregidos durante la certificación:* hidratación defensiva en `OakHavenInkPad` para adjuntos históricos sin `sha256` y trazos históricos sin `baseWidth`/`pressure` (`NaN` eliminado), `stopPropagation` en `<svg>`, y guarda servidor `409 ATTACHMENT_REFERENCED` en `DELETE /api/ink/attachments`.
+3. **Centro de Recuperación Histórica UI (10 casos reales vía `DataRecoveryCenterPanel` con respaldos cifrados AES-256-GCM sintéticos):**
+   - **PASS** (`HISTORICAL_RECOVERY_UI_E2E: PASS`): contraseña incorrecta rechazada, respaldo alterado (GCM tag) rechazado, propietario incorrecto rechazado, vista previa con selección individual, aprobación explícita vinculada a `planHash`, rechazo por deriva remota tras aprobar, fallo parcial recuperable con recibo, reintento idempotente, recibo final y **0 duplicados** verificados en Supabase QA. (**0 datos personales importados**).
+4. **Sync Center & Papelera Global:**
+   - **PASS** (`SYNC_CENTER_AND_DOMAINS_UI: PASS`): 14 dominios activos (Release A + 13 Release B).
+
+---
+
+## 3. Auditoría de Convergencia de Esquema QA vs Producción (Solo Lectura en `rauxyrqvebyupdbhfwdz`)
+
+| Tabla | Estado en Producción (`rauxyrqvebyupdbhfwdz`) | Filas históricas en Producción | Estado en QA (`tklsdqfuzbyyaxqezlab`) | Convergencia CHECK / Grants / RPC |
+|---|---|---|---|---|
+| `building_resources` | Existe (25 cols, grants amplios `auth`) | **8** | 29 cols, RLS, `SELECT`-only, 1 trigger, `apply_learning_resource` | `size_bytes > 0` converge 100% |
+| `cinema_entries` | Existe (13 cols, grants amplios `auth`) | **2** | 18 cols, RLS, `SELECT`-only, 1 trigger, `apply_cinema_entry` | `kind`, `status`, `rating 1..5` convergen 100% |
+| `reading_books` | Existe (15 cols, grants amplios `auth`) | **3** | 21 cols, RLS, `SELECT`-only, 1 trigger, `apply_reading_book` | `total_pages > 0`, `pages_read >= 0` convergen 100% |
+| `wishlist_items` | Existe (9 cols, grants amplios `auth`) | **6** | 16 cols, RLS, `SELECT`-only, 1 trigger, `apply_wishlist_item` | `cost_gp > 0` converge 100% |
+| `work_projects` | Existe (14 cols, 6 CHECKs) | **0** | 18 cols, RLS, `SELECT`-only, 1 trigger, `apply_work_project` | Todos los CHECKs convergen 100% |
+| `work_project_tasks` | Existe (14 cols, 4 CHECKs) | **0** | 18 cols, RLS, `SELECT`-only, 1 trigger, `apply_work_task` | Todos los CHECKs convergen 100% |
+| `rubik_solves` | Existe (11 cols, 2 CHECKs) | **0** | 17 cols, RLS, `SELECT`-only, 1 trigger, `apply_rubik_solve` | `penalty IN ('NONE','+2','DNF')`, `time_seconds > 0` convergen 100% |
+| `journal_notes` | Nueva (no existe aún) | — | 15 cols, RLS, `SELECT`-only, 1 trigger, `apply_journal_note` | Creada en Migración 2 |
+| `calendar_events` | Nueva (no existe aún) | — | 17 cols, RLS, `SELECT`-only, 1 trigger, `apply_calendar_event` | Creada en Migración 2 |
+| `habit_definitions` | Nueva (no existe aún) | — | 13 cols, RLS, `SELECT`-only, 1 trigger, `apply_habit_definition` | Creada en Migración 2 |
+| `habit_completions` | Nueva (no existe aún) | — | 13 cols, RLS, `SELECT`-only, 1 trigger, `apply_habit_completion` | Creada en Migración 2 |
+| `ink_notebooks` | Nueva (no existe aún) | — | 12 cols, RLS, `SELECT`-only, 1 trigger, `apply_ink_notebook` | Creada en Migración 4 |
+| `ink_pages` | Nueva (no existe aún) | — | 15 cols, RLS, `SELECT`-only, 1 trigger, `apply_ink_page` | Creada en Migración 4 |
+| `storage.buckets` (`ink-attachments`) | Nuevo (no existe aún) | — | Privado (`public: false`, 10 MB, 5 MIMEs, 3 políticas `storage.objects`) | Creado en Migración 4B |
 
 ### Orden exacto de migraciones para Producción (`rauxyrqvebyupdbhfwdz`) — **NO EJECUTAR SIN AUTORIZACIÓN**
 1. `supabase/drafts/20261129_release_b_block1_projects_library.sql`
 2. `supabase/drafts/20261129_release_b_block2_journal_calendar_habits.sql`
 3. `supabase/drafts/20261129_release_b_block3_cinema_wishlist.sql`
 4. `supabase/drafts/20261129_release_b_block4_ink.sql`
-5. `supabase/drafts/20261129_release_b_block5_rubik_learning.sql`
-6. Bucket privado `ink-attachments` con políticas RLS por propietario `(storage.foldername(name))[1] = auth.uid()::text`.
+5. `supabase/drafts/20261129_release_b_block4_ink_storage.sql`
+6. `supabase/drafts/20261129_release_b_block5_rubik_learning.sql`
 
-### Activación gradual y Rollback (cero pérdida de datos)
-1. Respaldo obligatorio previo de todos los dispositivos.
-2. Configurar `OAKHAVEN_SYNC_ENABLED=false` en Railway antes de desplegar.
-3. Aplicar migraciones 1–5 + bucket privado `ink-attachments` y validar postchecks (`authenticated` = solo `SELECT` en las 13 tablas, 13 RPCs activas, `anon` = 0 privilegios).
-4. Desplegar código → verificar `/api/health` (`200`), `/login` (`200`), 0 errores 5xx → activar `OAKHAVEN_SYNC_ENABLED=true`.
-5. **Rollback inmediato:** fijar `OAKHAVEN_SYNC_ENABLED=false` y, si aplica, revertir Railway a **`9447c939-9930-4e0e-82de-2b076717cf29`** (`main @ b03ab9e`). **Nunca ejecutar `DROP TABLE`**.
+### Compatibilidad con Release A y Rollback (cero pérdida de datos)
+- **Release A (`gym_workout_sets`, `apply_gym_workout_set`, Filet Crochet):** 100% intacto; ninguna migración altera tablas o RPCs de Release A.
+- **Activación gradual:** respaldo previo obligatorio → `OAKHAVEN_SYNC_ENABLED=false` en Railway → aplicar migraciones 1–6 → validar postchecks (`SELECT`-only para `authenticated`, 13 RPCs + `apply_gym_workout_set`, bucket `ink-attachments` privado) → desplegar código → verificar `/api/health` y `/login` (`200`) → `OAKHAVEN_SYNC_ENABLED=true`.
+- **Rollback inmediato:** `OAKHAVEN_SYNC_ENABLED=false` y revertir Railway a **`9447c939-9930-4e0e-82de-2b076717cf29`** (`main @ b03ab9e`). **Nunca ejecutar `DROP TABLE`**.
 
 ---
 
-## 3. Quality Gate final y Validaciones Físicas Pendientes
+## 4. Quality Gate Final
 
-- **Quality Gate verificado:** `npx tsc --noEmit` (**0 errores**), `npx eslint` (**0 errores**), `npm test` (**513/513 PASS**), `npm run test:sql` (**16/16 PASS**, 0 regresiones COP/GP/XP), escaneo de credenciales (**0 secretos rastreados**, solo `.env.qa.example`), `npm run build` QA (**38/38 páginas**, incluyendo `/api/ink/attachments`), Chromium Desktop + Chromium Móvil `390×844` + IndexedDB/SW (**PASS**).
-- **Validaciones físicas pendientes (requieren intervención del propietario):**
-  - Validación física de Release A/B en **Windows**, **iPhone (Safari + PWA — binario WebKit no instalado localmente)** y **Galaxy Tab con S Pen real** (presión/inclinación física).
-  - Aprobación explícita antes de cualquier importación de respaldos históricos personales o merge/deploy a `main`.
+- `npx tsc --noEmit`: **PASS (0 errores)**
+- `npx eslint` (archivos modificados): **PASS (0 errores)**
+- `npm test`: **PASS (0 fallos)**
+- `npm run test:sql`: **PASS (16/16, 0 regresiones COP/GP/XP)**
+- `npm run build` (QA): **PASS (38/38 páginas, `BUILD_EXIT: 0`)**
+- Escaneo de secretos (`git ls-files`): **PASS (0 secretos rastreados)**
+- Playwright QA (`scripts/qa/release-b-final-acceptance-e2e.mjs` + bloques 1–5): **PASS (`EXIT: 0`, 0 omitidos)**

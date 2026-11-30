@@ -2,7 +2,12 @@
 
 import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
 import { isOfflineOwner } from "@/lib/offline-owner";
-import React, { useState, useEffect, useId } from "react";
+import React, { useState, useEffect, useId, useRef } from "react";
+import { safeLocalStorage } from "@/lib/storage-safe";
+import {
+  createBrowserDomainController,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 import {
   FileText,
   Link as LinkIcon,
@@ -57,6 +62,10 @@ function OwnedSkillResourceHubPanel({
   const [resources, setResources] = useState<SkillResource[]>([]);
   const [activeFilter, setActiveFilter] = useState<"all" | SkillResourceType>("all");
   const [isAdding, setIsAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [cloudSyncState, setCloudSyncState] = useState<string>("LOCAL");
+  const ctrlRef = useRef<UniversalDomainSyncController | null>(null);
   const [notification, setNotification] = useState<{
     type: "success" | "error" | "warning";
     message: string;
@@ -78,10 +87,65 @@ function OwnedSkillResourceHubPanel({
     mime: string;
   } | null>(null);
 
-  // Cargar recursos
+  const mergeWithCloud = (localList: SkillResource[], ctrl: UniversalDomainSyncController | null): SkillResource[] => {
+    const map = new Map<string, SkillResource>();
+    for (const r of localList) map.set(r.id, r);
+    if (ctrl) {
+      for (const env of ctrl.listActive()) {
+        const p = env.payload as Record<string, unknown>;
+        const bId = String(p.buildingId ?? "");
+        if (bId && bId !== domain) continue;
+        const existing = map.get(env.clientId);
+        map.set(env.clientId, {
+          id: env.clientId,
+          domain,
+          userId,
+          title: String(p.title ?? existing?.title ?? "Recurso"),
+          type: (String(p.resourceCategory ?? existing?.type ?? "document") as SkillResourceType),
+          description: typeof p.description === "string" && p.description ? p.description : existing?.description,
+          url: typeof p.externalUrl === "string" && p.externalUrl ? p.externalUrl : existing?.url,
+          attachmentDataUrl: existing?.attachmentDataUrl,
+          fileName: existing?.fileName,
+          fileSizeBytes: existing?.fileSizeBytes,
+          mimeType: existing?.mimeType,
+          tags: Array.isArray(p.tags) ? p.tags.map(String) : existing?.tags ?? [domain],
+          createdAt: existing?.createdAt ?? env.updatedAt,
+          updatedAt: env.updatedAt,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+  };
+
+  // Cargar recursos locales + sincronizar con learning_resources (excluyendo finanzas sensibles)
   useEffect(() => {
-    const list = getStoredSkillResources(domain, userId);
-    setResources(list);
+    const localList = getStoredSkillResources(domain, userId);
+    setResources(localList);
+    if ((domain as string) === "finances" || (domain as string) === "bank") return;
+    let cancelled = false;
+    (async () => {
+      const ctrl = await createBrowserDomainController(userId, "learning_resources", safeLocalStorage);
+      if (cancelled) return;
+      ctrlRef.current = ctrl;
+      await ctrl.pullFromCloud();
+      if (cancelled) return;
+      setResources(mergeWithCloud(getStoredSkillResources(domain, userId), ctrl));
+      setCloudSyncState("SAVED_CLOUD");
+    })();
+    const onOnline = () => {
+      void ctrlRef.current?.flush().then(async () => {
+        if (!ctrlRef.current) return;
+        await ctrlRef.current.pullFromCloud();
+        setResources(mergeWithCloud(getStoredSkillResources(domain, userId), ctrlRef.current));
+        setCloudSyncState("SAVED_CLOUD");
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [domain, userId]);
 
   const filteredResources = resources.filter((r) =>
@@ -149,6 +213,20 @@ function OwnedSkillResourceHubPanel({
       );
 
       setResources((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
+      if (ctrlRef.current && (domain as string) !== "finances" && (domain as string) !== "bank") {
+        void ctrlRef.current
+          .create(created.id, {
+            buildingId: domain,
+            resourceCategory: newType,
+            title: created.title,
+            description: created.description ?? "",
+            externalUrl: created.url ?? null,
+            tags: created.tags ?? [domain, newType],
+            progressPercent: 0,
+          })
+          .then((res) => setCloudSyncState(res.syncState))
+          .catch(() => {});
+      }
       setIsAdding(false);
       setNewTitle("");
       setNewUrl("");
@@ -167,17 +245,48 @@ function OwnedSkillResourceHubPanel({
     }
   };
 
+  const handleSaveEdit = async (resource: SkillResource) => {
+    const trimmed = editTitle.trim();
+    if (!trimmed) return;
+    setResources((prev) =>
+      prev.map((r) => (r.id === resource.id ? { ...r, title: trimmed, updatedAt: new Date().toISOString() } : r))
+    );
+    if (ctrlRef.current) {
+      const existsInCloud = ctrlRef.current.listActive().some((e) => e.clientId === resource.id);
+      const payload = {
+        buildingId: domain,
+        resourceCategory: resource.type,
+        title: trimmed,
+        description: resource.description ?? "",
+        externalUrl: resource.url ?? null,
+        tags: resource.tags ?? [domain, resource.type],
+        progressPercent: 0,
+      };
+      const res = existsInCloud
+        ? await ctrlRef.current.edit(resource.id, payload)
+        : await ctrlRef.current.create(resource.id, payload);
+      setCloudSyncState(res.syncState);
+    }
+    setEditingId(null);
+    setEditTitle("");
+  };
+
   const handleDelete = (id: string, title: string) => {
     if (confirm(`¿Deseas desenlazar el recurso "${title}"?`)) {
-      if (!deleteSkillResource(id, userId)) {
+      const localDeleted = deleteSkillResource(id, userId);
+      const hasCloud = Boolean(ctrlRef.current?.listActive().some((e) => e.clientId === id));
+      if (!localDeleted && !hasCloud) {
         setNotification({ type: "error", message: "No se pudo desenlazar el recurso. Se conserva sin cambios." });
         return;
+      }
+      if (hasCloud && ctrlRef.current) {
+        void ctrlRef.current.softDelete(id).then((res) => setCloudSyncState(res.syncState)).catch(() => {});
       }
       setResources((prev) => prev.filter((r) => r.id !== id));
       triggerHaptic("light");
       setNotification({
         type: "success",
-        message: `Recurso "${title}" eliminado correctamente.`,
+        message: `Recurso "${title}" movido a la Papelera Global.`,
       });
     }
   };
@@ -202,7 +311,7 @@ function OwnedSkillResourceHubPanel({
   };
 
   return (
-    <div className={`space-y-4 ${className}`}>
+    <div className={`space-y-4 ${className}`} data-resources-sync-state={cloudSyncState}>
       {/* NOTIFICACIÓN */}
       {notification && (
         <CozyNotification
@@ -419,7 +528,38 @@ function OwnedSkillResourceHubPanel({
                   </button>
                 </div>
 
-                <h4 className="text-xs font-bold text-[#3A2E2B] mt-1 line-clamp-1">{res.title}</h4>
+                {editingId === res.id ? (
+                  <div className="mt-1 flex items-center gap-1">
+                    <input
+                      type="text"
+                      aria-label="Editar título del recurso"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="w-full rounded border border-[#D8B48A] bg-white px-1.5 py-0.5 text-xs text-[#3A2E2B]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveEdit(res)}
+                      className="rounded bg-[#314C3C] px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                    >
+                      OK
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-1 flex items-center justify-between gap-1">
+                    <h4 className="text-xs font-bold text-[#3A2E2B] line-clamp-1">{res.title}</h4>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(res.id);
+                        setEditTitle(res.title);
+                      }}
+                      className="text-[10px] underline text-[#314C3C] cursor-pointer shrink-0"
+                    >
+                      Editar
+                    </button>
+                  </div>
+                )}
                 {res.description && (
                   <p className="text-[11px] text-[#7A6B62] mt-0.5 line-clamp-2">
                     {res.description}

@@ -118,6 +118,31 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ success: false, error: "No autorizado para eliminar este adjunto." }, { status: 403 });
   }
 
+  const { data: activePages } = await db
+    .from("ink_pages")
+    .select("client_id, attachments")
+    .eq("user_id", userId)
+    .is("deleted_at", null);
+
+  const referencedByPages = (activePages ?? [])
+    .filter((row: { client_id?: string; attachments?: unknown }) => {
+      const atts = Array.isArray(row.attachments) ? row.attachments : [];
+      return atts.some((a) => (a as { path?: string })?.path === storagePath);
+    })
+    .map((row: { client_id?: string }) => String(row.client_id ?? ""));
+
+  if (referencedByPages.length > 0) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "ATTACHMENT_REFERENCED",
+        error: "El adjunto sigue referenciado por páginas históricas activas; no se elimina para evitar pérdida irreversible.",
+        referencedByPages,
+      },
+      { status: 409 }
+    );
+  }
+
   const { error } = await db.storage.from(BUCKET).remove([storagePath]);
   if (error) {
     return NextResponse.json({ success: false, error: error.message || "Error eliminando adjunto." }, { status: 502 });
