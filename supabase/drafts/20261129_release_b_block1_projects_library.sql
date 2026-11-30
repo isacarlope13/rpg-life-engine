@@ -377,7 +377,7 @@ DECLARE
   affected integer;
   v_title text := NULLIF(btrim(COALESCE(p_fields->>'title', '')), '');
   v_author text := COALESCE(p_fields->>'author', '');
-  v_total integer := GREATEST(0, COALESCE((p_fields->>'total_pages')::integer, COALESCE((p_fields->>'totalPages')::integer, 0)));
+  v_total integer := GREATEST(1, COALESCE((p_fields->>'total_pages')::integer, COALESCE((p_fields->>'totalPages')::integer, 100)));
   v_read integer := LEAST(GREATEST(v_total, 50000), GREATEST(0, COALESCE((p_fields->>'pages_read')::integer, COALESCE((p_fields->>'pagesRead')::integer, 0))));
   v_cat text := COALESCE(p_fields->>'category', 'General');
   v_status text := COALESCE(p_fields->>'status', 'reading');

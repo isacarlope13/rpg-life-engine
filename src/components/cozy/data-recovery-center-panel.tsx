@@ -5,11 +5,14 @@ import { CozyButton } from "@/components/cozy/ui";
 import { RecoveryExportReadOnlyPanel } from "@/components/cozy/recovery-export-readonly-panel";
 import {
   buildSelectiveRecoveryPlan,
+  executeSelectiveRecoveryImport,
   previewHistoricalBackupReconciliation,
   readHistoricalBackupForReview,
   type ExistingRemoteRecordInput,
   type HistoricalBackupBundleInput,
+  type RecoveryImportReceipt,
 } from "@/lib/recovery/historical-reconciliation";
+import { computePayloadHash } from "@/lib/sync/universal-sync-engine";
 
 type Tombstone = Parameters<typeof previewHistoricalBackupReconciliation>[0]["existingTombstones"][number];
 
@@ -51,6 +54,10 @@ export function DataRecoveryCenterPanel({ ownerId }: { ownerId?: string }) {
   const [remoteRecords, setRemoteRecords] = useState<ExistingRemoteRecordInput[]>([]);
   const [gymChecked, setGymChecked] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [approvedPlanHash, setApprovedPlanHash] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importReceipt, setImportReceipt] = useState<RecoveryImportReceipt | null>(null);
 
   const report = useMemo(() => {
     if (!bundles.length) return null;
@@ -65,6 +72,93 @@ export function DataRecoveryCenterPanel({ ownerId }: { ownerId?: string }) {
     if (!report) return null;
     return buildSelectiveRecoveryPlan(report, selectedKeys);
   }, [report, selectedKeys]);
+
+  const currentPlanHash = useMemo(() => {
+    if (!selectivePlan || !ownerId) return null;
+    return computePayloadHash({
+      ownerId,
+      keys: selectivePlan.toImport.map((i) => i.key).sort(),
+      remoteCount: remoteRecords.length,
+      tombstoneCount: tombstones.length,
+    });
+  }, [selectivePlan, ownerId, remoteRecords.length, tombstones.length]);
+
+  const isApprovalValid = Boolean(
+    currentPlanHash && approvedPlanHash === currentPlanHash && unverified.length === 0
+  );
+
+  async function executeApprovedImport() {
+    if (!selectivePlan || !ownerId || !isApprovalValid) return;
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      // Re-verificar nube antes de importar: si cambiaron registros remotos, exigir nueva revisión
+      const [freshActive, freshTrash] = await Promise.all([
+        fetchAllPaginatedGym(),
+        fetchAllPaginatedGym("trash"),
+      ]);
+      const freshRemoteCount = freshActive.filter((r) => r.ownerId === ownerId).length;
+      const freshTrashCount = freshTrash.filter((r) => r.ownerId === ownerId && r.deletedAt).length;
+      if (gymChecked && (freshRemoteCount !== remoteRecords.length || freshTrashCount !== tombstones.length)) {
+        setApprovedPlanHash(null);
+        setImportError("Los datos remotos cambiaron después de aprobar el plan. Vuelve a revisar y aprobar los registros afectados.");
+        return;
+      }
+
+      const DOMAIN_MAP: Record<string, string> = {
+        gym: "gym_sets",
+        work_projects: "work_projects",
+        work_tasks: "work_tasks",
+        reading_books: "reading_books",
+        journal_notes: "journal_notes",
+        calendar_events: "calendar_events",
+        habit_definitions: "habit_definitions",
+        habit_completions: "habit_completions",
+        cinema_entries: "cinema_entries",
+        wishlist_items: "wishlist_items",
+        ink_notebooks: "ink_notebooks",
+        ink_pages: "ink_pages",
+        rubik_solves: "rubik_solves",
+        learning_resources: "learning_resources",
+      };
+
+      const receipt = await executeSelectiveRecoveryImport({
+        ownerId,
+        plan: selectivePlan,
+        explicitOwnerApproval: true,
+        ownershipVerified: unverified.length === 0,
+        applyItem: async (item) => {
+          const domain = DOMAIN_MAP[item.moduleId];
+          if (!domain) return { status: "failed", reason: `Módulo "${item.moduleId}" aún no soporta importación remota.` };
+          const res = await fetch("/api/sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              domain,
+              records: [{
+                clientId: item.clientId,
+                domain,
+                version: 1,
+                updatedAt: new Date().toISOString(),
+                payload: item.payload ?? {},
+              }],
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.success) return { status: "failed", reason: data?.error || `HTTP ${res.status}` };
+          if (Array.isArray(data.replayedClientIds) && data.replayedClientIds.includes(item.clientId)) return { status: "replayed" };
+          if (Array.isArray(data.appliedClientIds) && data.appliedClientIds.includes(item.clientId)) return { status: "imported" };
+          return { status: "failed", reason: JSON.stringify(data.conflicts ?? data.notice ?? "Sin confirmación") };
+        },
+      });
+      setImportReceipt(receipt);
+      setApprovedPlanHash(null);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : "Error ejecutando importación.");
+    } finally {
+      setImportBusy(false);
+    }
+  }
 
   async function review(files: File[]) {
     setBusy(true);
@@ -305,9 +399,42 @@ export function DataRecoveryCenterPanel({ ownerId }: { ownerId?: string }) {
               ))}
             </div>
 
-            <CozyButton type="button" size="sm" variant="wood" onClick={downloadReport}>
-              Descargar plan de revision (Dry-Run)
-            </CozyButton>
+            <div className="rounded-xl border border-[#3A2E2B]/30 bg-[#F4EEDC] p-3 space-y-2">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!currentPlanHash || unverified.length > 0 || selectivePlan.toImport.length === 0}
+                  checked={isApprovalValid}
+                  onChange={(e) => setApprovedPlanHash(e.target.checked ? currentPlanHash : null)}
+                />
+                <span>
+                  <strong>Aprobación explícita vinculada al plan</strong>{" "}
+                  {currentPlanHash ? `(hash ${currentPlanHash.slice(0, 10)})` : ""}: confirmo importar{" "}
+                  <strong>{selectivePlan.toImport.length}</strong> registro(s) verificado(s) de mi cuenta.
+                </span>
+              </label>
+              {importError && <p role="alert" className="font-bold text-[#B71C1C]">{importError}</p>}
+              {importReceipt && (
+                <div role="status" className="rounded-lg border border-[#2E7D32] bg-[#E8F5E9] p-2 text-[#1B5E20] font-bold">
+                  Recibo {importReceipt.receiptId}: {importReceipt.imported.length} importados ·{" "}
+                  {importReceipt.replayed.length} replayed idempotentes · {importReceipt.failed.length} fallidos.
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <CozyButton type="button" size="sm" variant="wood" onClick={downloadReport}>
+                  Descargar plan de revision (Dry-Run)
+                </CozyButton>
+                <CozyButton
+                  type="button"
+                  size="sm"
+                  variant="forest"
+                  disabled={!isApprovalValid || importBusy}
+                  onClick={() => void executeApprovedImport()}
+                >
+                  {importBusy ? "Importando..." : "Ejecutar importación aprobada"}
+                </CozyButton>
+              </div>
+            </div>
           </div>
         )}
       </section>

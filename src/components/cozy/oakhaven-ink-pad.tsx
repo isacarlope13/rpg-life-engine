@@ -18,6 +18,11 @@ import {
 } from "@/lib/devices/oakhaven-ink-engine";
 import { CozyButton } from "@/components/cozy/ui";
 import { safeLocalStorage } from "@/lib/storage-safe";
+import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
+import {
+  createBrowserDomainController,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 
 const INK_COLORS = [
   { id: "bark", hex: "#3A2E2B", label: "Tinta oscura" },
@@ -72,7 +77,87 @@ export function OakHavenInkPad({
   const [penOnlyMode, setPenOnlyMode] = useState<boolean>(false);
   const [selectedStrokeId, setSelectedStrokeId] = useState<string | null>(null);
   const [redoByPage, setRedoByPage] = useState<Record<string, InkStroke[]>>({});
+  const [inkSyncState, setInkSyncState] = useState<string>("LOCAL");
+  const [inkNotice, setInkNotice] = useState<string | null>(null);
+  const [pageNoteText, setPageNoteText] = useState<string>("");
+  const [attachments, setAttachments] = useState<Array<{ path: string; fileName: string; sha256: string; mimeType: string }>>([]);
   const activeStrokeIdRef = useRef<string | null>(null);
+  const ownerId = useSessionIdentity();
+  const nbCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const pgCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    (async () => {
+      const [nbCtrl, pgCtrl] = await Promise.all([
+        createBrowserDomainController(ownerId, "ink_notebooks", safeLocalStorage),
+        createBrowserDomainController(ownerId, "ink_pages", safeLocalStorage),
+      ]);
+      if (cancelled) return;
+      nbCtrlRef.current = nbCtrl;
+      pgCtrlRef.current = pgCtrl;
+      await Promise.all([nbCtrl.pullFromCloud(), pgCtrl.pullFromCloud()]);
+      if (!cancelled) setInkSyncState("SAVED_CLOUD");
+    })();
+    const onOnline = () => {
+      void nbCtrlRef.current?.flush();
+      void pgCtrlRef.current?.flush().then(() => setInkSyncState("SAVED_CLOUD"));
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ownerId]);
+
+  const handleSyncInkToCloud = async () => {
+    if (!nbCtrlRef.current || !pgCtrlRef.current) return;
+    setInkNotice(null);
+    const nbId = notebook.id;
+    const pgId = activePage.id;
+    const hasNb = nbCtrlRef.current.listActive().some((n) => n.clientId === nbId);
+    if (!hasNb) {
+      await nbCtrlRef.current.create(nbId, { title: notebook.title, coverColor: "#3A2E2B", category: "ink" });
+    }
+    const pagePayload = {
+      notebookId: nbId,
+      pageNumber: Math.max(1, notebook.pages.findIndex((p) => p.id === pgId) + 1),
+      title: activePage.title,
+      strokes: activePage.strokes,
+      textBlocks: pageNoteText.trim() ? [{ id: "main-text", text: pageNoteText.trim() }] : [],
+      attachments,
+    };
+    const existingPg = pgCtrlRef.current.listActive().find((p) => p.clientId === pgId);
+    const res = existingPg
+      ? await pgCtrlRef.current.edit(pgId, pagePayload)
+      : await pgCtrlRef.current.create(pgId, pagePayload);
+    setInkSyncState(res.syncState);
+    if (res.syncState === "CONFLICT") {
+      setInkNotice("Conflicto de versión detectado: tus trazos locales se conservan sin sobrescribir la nube.");
+    }
+  };
+
+  const handleUploadAttachment = async (file: File) => {
+    setInkNotice(null);
+    const form = new FormData();
+    form.set("file", file);
+    form.set("notebookId", notebook.id);
+    form.set("pageId", activePage.id);
+    const res = await fetch("/api/ink/attachments", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      setInkNotice(data.error || "No se pudo subir el adjunto.");
+      return;
+    }
+    setAttachments((prev) => [...prev, { path: data.path, fileName: data.fileName, sha256: data.sha256, mimeType: data.mimeType }]);
+    setInkNotice(`Adjunto privado guardado (${data.fileName}, SHA-256 verificado).`);
+  };
+
+  const handleDeleteAttachment = async (path: string) => {
+    const res = await fetch(`/api/ink/attachments?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+    if (res.ok) setAttachments((prev) => prev.filter((a) => a.path !== path));
+  };
 
   const activePage = useMemo(
     () => notebook.pages.find((p) => p.id === notebook.activePageId) || notebook.pages[0],
@@ -442,12 +527,78 @@ export function OakHavenInkPad({
           >
             Exportar SVG
           </CozyButton>
+          <CozyButton
+            size="sm"
+            variant="forest"
+            disabled={!ownerId}
+            onClick={() => void handleSyncInkToCloud()}
+          >
+            Guardar página en nube
+          </CozyButton>
           {onSaveNotebook && (
             <CozyButton size="sm" variant="forest" onClick={() => onSaveNotebook(notebook)}>
               Guardar cuaderno
             </CozyButton>
           )}
         </div>
+      </div>
+
+      {/* Nota de texto, estado de sincronización y adjuntos privados en Storage */}
+      <div
+        className="rounded-2xl border-2 border-[#3A2E2B]/25 bg-[#F4EEDC] p-3 text-xs space-y-2"
+        data-ink-sync-state={inkSyncState}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-black text-[#3A2E2B]">
+            Estado Ink: {inkSyncState === "SAVED_CLOUD" ? "Guardado en la nube" : inkSyncState} · sin conversión automática por IA
+          </span>
+          <label className="cursor-pointer underline font-bold text-[#314C3C]">
+            Adjuntar archivo privado
+            <input
+              type="file"
+              aria-label="Adjuntar archivo privado Ink"
+              className="sr-only"
+              accept="image/png,image/jpeg,image/webp,application/pdf,text/plain"
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (file) void handleUploadAttachment(file);
+              }}
+            />
+          </label>
+        </div>
+        <input
+          type="text"
+          aria-label="Nota de texto de la página Ink"
+          placeholder="Anotación de texto de esta página (se guarda junto a tus trazos)..."
+          value={pageNoteText}
+          onChange={(e) => setPageNoteText(e.target.value)}
+          className="w-full rounded-xl border border-[#3A2E2B]/30 bg-white px-3 py-1.5"
+        />
+        {inkNotice && <p role="status" className="font-bold text-[#314C3C]">{inkNotice}</p>}
+        {attachments.length > 0 && (
+          <ul className="space-y-1">
+            {attachments.map((att) => (
+              <li key={att.path} className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1">
+                <a
+                  href={`/api/ink/attachments?path=${encodeURIComponent(att.path)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-bold"
+                >
+                  {att.fileName} ({att.sha256.slice(0, 8)})
+                </a>
+                <button
+                  type="button"
+                  className="underline text-rose-700 font-bold"
+                  onClick={() => void handleDeleteAttachment(att.path)}
+                >
+                  Quitar adjunto
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

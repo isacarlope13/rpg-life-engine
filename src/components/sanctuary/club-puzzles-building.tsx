@@ -30,6 +30,12 @@ import type {
 } from "@/types/rpg";
 import { WcaPerformanceCurve } from "@/components/rpg-advanced-widgets";
 import { useUniversalSession } from "@/lib/sanctuary/use-universal-session";
+import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
+import { safeLocalStorage } from "@/lib/storage-safe";
+import {
+  createBrowserDomainController,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 import { CozyButton, CozyNotification } from "@/components/cozy/ui";
 import { projectRubikProgression } from "@/lib/sanctuary/visual-village-progression";
 import { VillageProgressionPanel } from "@/components/sanctuary/village-progression-panel";
@@ -83,6 +89,17 @@ export function ClubPuzzlesBuilding({
   const [practiceTimerRunning, setPracticeTimerRunning] = useState(false);
   const [practiceElapsedMs, setPracticeElapsedMs] = useState(0);
   const practiceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const ownerId = useSessionIdentity();
+  const rubikCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    void createBrowserDomainController(ownerId, "rubik_solves", safeLocalStorage).then((ctrl) => {
+      if (!cancelled) rubikCtrlRef.current = ctrl;
+    });
+    return () => { cancelled = true; };
+  }, [ownerId]);
 
   // Notas del cubo (Arsenal Hardware)
   const [cubeTensionNotes, setCubeTensionNotes] = useState("");
@@ -229,12 +246,26 @@ export function ClubPuzzlesBuilding({
   const handleSaveSolve = async () => {
     setIsSubmitting(true);
     try {
+      const solveTime = Number(manualSolveSec) || 18.5;
+      if (rubikCtrlRef.current) {
+        void rubikCtrlRef.current.create(`solve-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, {
+          cubeType,
+          cubeModel: activeHardwareCube?.model_name ?? null,
+          timeSeconds: solveTime,
+          penalty: rubikPenalty,
+          scramble: nextScramble,
+          isPb: rubikStats.pb_seconds === null || solveTime < rubikStats.pb_seconds,
+          ao5After: rubikStats.ao5_seconds ?? null,
+          ao12After: rubikStats.ao12_seconds ?? null,
+          algorithmPracticed: rubikAlgInput,
+        }).catch(() => {});
+      }
       await onSubmitDirectSkillSession({
         domain: "rubik",
         cube_type: cubeType,
         cube_id: activeHardwareCube?.id,
         cube_model: activeHardwareCube?.model_name,
-        solve_time_seconds: Number(manualSolveSec) || 18.5,
+        solve_time_seconds: solveTime,
         penalty: rubikPenalty,
         scramble: nextScramble,
         algorithm_learned: rubikAlgInput,
