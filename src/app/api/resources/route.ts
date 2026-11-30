@@ -412,30 +412,28 @@ export async function POST(req: Request) {
   }
 
   const { data, error: dbErr } = await db
-    .from("building_resources")
-    .insert({
-      id: resourceId,
-      user_id: userId,
-      building_id: buildingId,
-      resource_category: resourceType,
-      resource_type: resourceType,
-      project_id: projectId,
-      title: cleanTitle,
-      description: description.slice(0, 500),
-      original_filename: validation.safeFilename || "",
-      storage_path: uploadedToStorage ? storagePath : null,
-      mime_type: mimeType,
-      size_bytes: sizeBytes,
-      external_url: externalUrl,
-      tags,
-      processing_status: "ready",
-      extraction_status: extracted.extractionStatus,
-      extraction_error: extracted.extractionError,
-      extracted_text: extracted.sanitizedText,
-      content_hash: contentHash,
-      is_sensitive_financial: Boolean(validation.isFinancialSensitive),
+    .rpc("apply_building_resource_upload", {
+      p_user_id: userId,
+      p_id: resourceId,
+      p_building_id: buildingId,
+      p_resource_category: resourceType,
+      p_resource_type: resourceType,
+      p_project_id: projectId,
+      p_title: cleanTitle,
+      p_description: description.slice(0, 500),
+      p_original_filename: validation.safeFilename || "",
+      p_storage_path: uploadedToStorage ? storagePath : null,
+      p_mime_type: mimeType,
+      p_size_bytes: sizeBytes,
+      p_external_url: externalUrl,
+      p_tags: tags,
+      p_processing_status: "ready",
+      p_extraction_status: extracted.extractionStatus,
+      p_extraction_error: extracted.extractionError,
+      p_extracted_text: extracted.sanitizedText,
+      p_content_hash: contentHash,
+      p_is_sensitive_financial: Boolean(validation.isFinancialSensitive),
     })
-    .select("*")
     .single();
 
   if (dbErr) {
@@ -486,13 +484,13 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ success: true, synced: false, restored });
   }
 
-  const { error } = await db
-    .from("building_resources")
-    .update({ deleted_at: null, updated_at: new Date().toISOString() })
-    .eq("id", body.id)
-    .eq("user_id", userId);
+  const { data: restoredOk, error } = await db.rpc("apply_building_resource_lifecycle", {
+    p_user_id: userId,
+    p_id: body.id,
+    p_action: "restore",
+  });
 
-  return NextResponse.json({ success: true, synced: !error, restored: !error });
+  return NextResponse.json({ success: true, synced: !error, restored: !error && Boolean(restoredOk) });
 }
 
 export async function DELETE(req: Request) {
@@ -511,12 +509,12 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ success: true, synced: false, archived });
   }
 
-  // Archivado lógico seguro (NUNCA borra físicamente registros ni archivos en Storage)
-  const { error } = await db
-    .from("building_resources")
-    .update({ deleted_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-    .eq("id", id)
-    .eq("user_id", userId);
+  // Archivado lógico seguro vía RPC atómica (NUNCA borra físicamente registros ni archivos en Storage)
+  const { error } = await db.rpc("apply_building_resource_lifecycle", {
+    p_user_id: userId,
+    p_id: id,
+    p_action: "delete",
+  });
 
   return NextResponse.json({ success: true, synced: !error, archived: true });
 }

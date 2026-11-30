@@ -1,4 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import {
+  applyUniversalSyncRecords,
+  createSupabaseUniversalStore,
+} from "@/lib/sync/server/universal-sync-server";
 import {
   AgileMethodology,
   BookComplexity,
@@ -390,61 +395,35 @@ export async function POST(req: Request) {
 
       if (isSupabaseConfigured && db) {
         try {
-          const { data: richBook, error: insertRichErr } = await db
-            .from("reading_books")
-            .insert({
-              user_id: userId,
-              title: book.title,
-              author: book.author,
-              total_pages: book.total_pages,
-              pages_read: book.pages_read,
-              category: book.category,
-              status: book.status === "completed" ? "completed" : "reading",
-              specs_metadata: {
-                isbn: book.isbn,
-                language: book.language,
-                total_chapters: book.total_chapters,
-                complexity: book.complexity,
-                estimated_hours: book.estimated_hours,
-                recommended_daily_pages: book.recommended_daily_pages,
-                gp_per_page: book.gp_per_page,
-                completion_bonus_gp: book.completion_bonus_gp,
-                xp_per_session: book.xp_per_session,
-                key_learning_goal: book.key_learning_goal,
-                reading_specs_checklist: book.reading_specs_checklist,
-                price_paid: book.price_paid,
-                purchase_date: book.purchase_date,
-                store_or_source: book.store_or_source,
-                cover_url: book.cover_url,
-                cover_color: book.cover_color,
-                synopsis: book.synopsis,
-                format: book.format,
-                rating: book.rating,
-                personal_review: book.personal_review,
-              },
-            })
-            .select("id")
-            .maybeSingle();
-
-          if (!insertRichErr && richBook?.id) {
-            book.id = String(richBook.id);
-          } else if (insertRichErr) {
-            const { data: basicBook } = await db
-              .from("reading_books")
-              .insert({
-                user_id: userId,
+          const clientId = book.id || `book-ss-${randomUUID()}`;
+          const syncStore = createSupabaseUniversalStore(db);
+          const syncRes = await applyUniversalSyncRecords(syncStore, userId, "reading_books", [
+            {
+              clientId,
+              ownerId: userId,
+              domain: "reading_books",
+              version: 1,
+              updatedAt: new Date().toISOString(),
+              payload: {
                 title: book.title,
                 author: book.author,
-                total_pages: book.total_pages,
-                pages_read: book.pages_read,
                 category: book.category,
-                status: book.status === "completed" ? "completed" : "reading",
-              })
+                totalPages: Math.max(1, Number(book.total_pages) || 1),
+                pagesRead: Math.max(0, Number(book.pages_read) || 0),
+                status: book.status === "completed" ? "finished" : "reading",
+                readingNotes: [],
+              },
+            },
+          ]);
+          if (syncRes.applied.includes(clientId)) {
+            const { data: committedBook } = await db
+              .from("reading_books")
               .select("id")
+              .eq("user_id", userId)
+              .eq("client_id", clientId)
               .maybeSingle();
-
-            if (basicBook?.id) {
-              book.id = String(basicBook.id);
+            if (committedBook?.id) {
+              book.id = String(committedBook.id);
             }
           }
         } catch {
@@ -1058,13 +1037,41 @@ export async function POST(req: Request) {
             })
             .eq("id", treasury.id);
 
-          await db
-            .from("wishlist_items")
-            .update({
-              is_redeemed: true,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", body.wishlist_item_id);
+          const isUuid = typeof body.wishlist_item_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.wishlist_item_id);
+          if (isUuid) {
+            const { data: existingWish } = await db
+              .from("wishlist_items")
+              .select("*")
+              .eq("id", body.wishlist_item_id)
+              .eq("user_id", userId)
+              .maybeSingle();
+            if (existingWish) {
+              const nowIso = new Date().toISOString();
+              const wishClientId = String(existingWish.client_id ?? existingWish.id);
+              const expectedVersion = Math.max(1, Number(existingWish.version ?? 1));
+              const syncStore = createSupabaseUniversalStore(db);
+              await applyUniversalSyncRecords(syncStore, userId, "wishlist_items", [
+                {
+                  clientId: wishClientId,
+                  ownerId: userId,
+                  domain: "wishlist_items",
+                  expectedVersion,
+                  version: expectedVersion + 1,
+                  updatedAt: nowIso,
+                  payload: {
+                    name: existingWish.name,
+                    costGp: Math.max(1, Number(existingWish.cost_gp) || 1),
+                    priority: Math.max(1, Math.min(5, Number(existingWish.priority) || 3)),
+                    url: existingWish.url ?? null,
+                    category: existingWish.category ?? "general",
+                    notes: existingWish.notes ?? "",
+                    isRedeemed: true,
+                    redeemedAt: nowIso,
+                  },
+                },
+              ]);
+            }
+          }
         }
       }
 
@@ -1195,65 +1202,64 @@ export async function POST(req: Request) {
         result.rubik_stats.recent_solves[0]
       ) {
         const latestSolve = result.rubik_stats.recent_solves[0];
-        const { error: solveRichErr } = await db
-          .from("rubik_solves")
-          .insert({
-            user_id: userId,
-            cube_type: latestSolve.cube_type,
-            cube_model: latestSolve.cube_model || null,
-            time_seconds: latestSolve.time_seconds,
-            penalty: latestSolve.penalty || "NONE",
-            scramble: latestSolve.scramble,
-            is_pb: latestSolve.is_pb,
-            ao5_after: latestSolve.ao5_after,
-            ao12_after: latestSolve.ao12_after,
-            algorithm_practiced: latestSolve.algorithm_practiced || null,
-          });
-        if (solveRichErr) {
-          await db.from("rubik_solves").insert({
-            user_id: userId,
-            cube_type: latestSolve.cube_type,
-            time_seconds: latestSolve.time_seconds,
-            penalty: latestSolve.penalty || "NONE",
-            scramble: latestSolve.scramble,
-            is_pb: latestSolve.is_pb,
-            ao5_after: latestSolve.ao5_after,
-            ao12_after: latestSolve.ao12_after,
-            algorithm_practiced: latestSolve.algorithm_practiced || null,
-          });
-        }
+        const solveClientId = body.idempotency_key ? `solve-${body.idempotency_key}` : latestSolve.id || `solve-ss-${randomUUID()}`;
+        const syncStore = createSupabaseUniversalStore(db);
+        await applyUniversalSyncRecords(syncStore, userId, "rubik_solves", [
+          {
+            clientId: solveClientId,
+            ownerId: userId,
+            domain: "rubik_solves",
+            version: 1,
+            updatedAt: new Date().toISOString(),
+            payload: {
+              cubeType: latestSolve.cube_type,
+              cubeModel: latestSolve.cube_model || null,
+              timeSeconds: latestSolve.time_seconds,
+              penalty: latestSolve.penalty || "NONE",
+              scramble: latestSolve.scramble,
+              isPb: latestSolve.is_pb,
+              ao5After: latestSolve.ao5_after,
+              ao12After: latestSolve.ao12_after,
+              algorithmPracticed: latestSolve.algorithm_practiced || null,
+            },
+          },
+        ]);
       } else if (domain === "reading" && body.pages_read) {
         const pagesDelta = Math.max(1, body.pages_read);
         let targetBookQuery = db
           .from("reading_books")
           .select("*")
           .eq("user_id", userId);
-
         if (body.book_id && !body.book_id.startsWith("book-")) {
           targetBookQuery = targetBookQuery.eq("id", body.book_id);
         } else {
-          targetBookQuery = targetBookQuery
-            .order("created_at", { ascending: true })
-            .limit(1);
+          targetBookQuery = targetBookQuery.order("created_at", { ascending: true }).limit(1);
         }
-
         const { data: sbBook } = await targetBookQuery.maybeSingle();
         if (sbBook) {
-          const newPagesRead = Math.min(
-            Number(sbBook.total_pages),
-            Number(sbBook.pages_read) + pagesDelta
-          );
-          await db
-            .from("reading_books")
-            .update({
-              pages_read: newPagesRead,
-              status:
-                newPagesRead >= Number(sbBook.total_pages)
-                  ? "completed"
-                  : "reading",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", sbBook.id);
+          const newPagesRead = Math.min(Number(sbBook.total_pages), Number(sbBook.pages_read) + pagesDelta);
+          const bookClientId = String(sbBook.client_id ?? sbBook.id);
+          const expectedVersion = Math.max(1, Number(sbBook.version ?? 1));
+          const syncStore = createSupabaseUniversalStore(db);
+          await applyUniversalSyncRecords(syncStore, userId, "reading_books", [
+            {
+              clientId: bookClientId,
+              ownerId: userId,
+              domain: "reading_books",
+              expectedVersion,
+              version: expectedVersion + 1,
+              updatedAt: new Date().toISOString(),
+              payload: {
+                title: sbBook.title,
+                author: sbBook.author ?? "",
+                category: sbBook.category ?? "General",
+                totalPages: Math.max(1, Number(sbBook.total_pages) || 1),
+                pagesRead: newPagesRead,
+                status: newPagesRead >= Number(sbBook.total_pages) ? "finished" : "reading",
+                readingNotes: Array.isArray(sbBook.reading_notes) ? sbBook.reading_notes : [],
+              },
+            },
+          ]);
         }
       } else if (domain === "knitting" && body.rows_completed) {
         const rowsDelta = Math.max(1, body.rows_completed);

@@ -348,7 +348,7 @@ describe("OAKHAVEN AI FASE 2 — Bibliotecas Inteligentes, Seguridad y Sincroniz
     assert.ok(routeSrc.includes("createSignedUrl("));
     assert.ok(routeSrc.includes("upsert: false"));
     assert.ok(routeSrc.includes("content_hash"));
-    assert.ok(routeSrc.includes("deleted_at: new Date().toISOString()"));
+    assert.ok(routeSrc.includes("apply_building_resource_lifecycle"));
     assert.ok(!routeSrc.includes(".delete()\n    .eq(\"id\""), "DELETE /api/resources no debe borrar físicamente filas");
   });
 });

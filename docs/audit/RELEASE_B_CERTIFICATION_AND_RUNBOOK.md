@@ -98,3 +98,32 @@ Ejecutado en vivo contra servidor QA aislado (`http://127.0.0.1:3100` → `tklsd
 - `npm run build` (QA): **PASS (38/38 páginas, `BUILD_EXIT: 0`)**
 - Escaneo de secretos (`git ls-files`): **PASS (0 secretos rastreados)**
 - Playwright QA (`scripts/qa/release-b-final-acceptance-e2e.mjs` + bloques 1–5): **PASS (`EXIT: 0`, 0 omitidos)**
+
+---
+
+## 5. Opción B — Estrategia Expand–Migrate–Contract y Rollback Certificado (Resolución de Bloqueo FASE 1)
+
+Todas las escrituras directas legacy sobre las 5 tablas existentes (`building_resources`, `cinema_entries`, `reading_books`, `wishlist_items`, `rubik_solves`) fueron migradas a RPCs atómicas `SECURITY DEFINER` con aislamiento estricto por propietario (`auth.uid() = p_user_id`, **0 usos de `service_role`**, **0 escrituras directas restantes en `src/`**, **0 cambios a COP/GP/XP**):
+
+- `/api/cinema` (`POST`/`PATCH`/`DELETE`) → `apply_cinema_entry_legacy` (soft-delete tombstone, preserva contrato HTTP)
+- `/api/resources` (`POST`/`PATCH`/`DELETE`) → `apply_building_resource_upload` + `apply_building_resource_lifecycle` (preserva Storage privado y rollback sin huérfanos)
+- `/api/shortcuts/skill-session` (`add_book`, `reading`, `rubik`, `redeem_wishlist`) → `apply_reading_book_legacy`, `apply_rubik_solve_legacy`, `apply_wishlist_legacy`
+- `src/lib/onboarding/onboarding-persistence.ts` → `applyUniversalSyncRecords` (`apply_wishlist_item`)
+- `src/lib/auth.ts` (`seedUserWorkspace`) → `apply_reading_book_legacy` (`seed_if_empty`) + `apply_wishlist_legacy` (`insert_if_missing`)
+
+### Secuencia Exacta Expand – Migrate – Contract – Rollback para Producción (`rauxyrqvebyupdbhfwdz`)
+1. **EXPAND (antes de desplegar código Release B — compatible con Release A y Release B):**
+   - Aplicar los bloques base (sin `REVOKE` en las 5 tablas legacy) + `supabase/drafts/20261129_release_b_block4_ink_storage.sql` + `supabase/drafts/20261129_release_b_01_expand.sql`.
+2. **MIGRATE (backfill idempotente de metadatos de sincronización en filas históricas):**
+   - Ejecutar `supabase/drafts/20261129_release_b_02_migrate.sql` (verificado en QA con `version = CASE WHEN version IS NULL THEN 1 ELSE version + 1 END`, 0 filas perdidas).
+3. **DEPLOY RELEASE B (PR #17):**
+   - Fusionar PR #17 y desplegar en Railway con `OAKHAVEN_SYNC_ENABLED=false`, verificar `/api/health`, `/login`, rutas legacy y logs, y activar `OAKHAVEN_SYNC_ENABLED=true`.
+4. **CONTRACT (solo tras verificar Release B estable en producción):**
+   - Ejecutar `supabase/drafts/20261129_release_b_03_contract.sql` (adjunta `fn_release_b_version_guard()` estricto vía `CREATE OR REPLACE TRIGGER` y revoca `INSERT, UPDATE, DELETE, TRUNCATE` en las 13 tablas para `authenticated` y `anon`).
+5. **ROLLBACK CERTIFICADO (solo si Railway debiera revertir a Release A `9447c939-9930-4e0e-82de-2b076717cf29` / `b03ab9e` tras Contract):**
+   - Fijar `OAKHAVEN_SYNC_ENABLED=false`, ejecutar `supabase/drafts/20261129_release_b_04_rollback_compat.sql` (`0 DROP TABLE`, `0` pérdida de datos, restaura permisos bajo RLS + `fn_release_b_legacy_compat_guard()` solo en las 5 tablas legacy manteniendo las 8 nuevas en `SELECT`-only) y revertir Railway.
+
+### Evidencia en Vivo sobre Supabase QA (`tklsdqfuzbyyaxqezlab`)
+- `scripts/qa/release-b-expand-migrate-contract-e2e.mjs` (`EMC_MODE=rollback`): **`ROLLBACK_COMPAT_QA: PASS`** (`EMC_ROLLBACK_EXIT: 0`).
+- `scripts/qa/release-b-expand-migrate-contract-e2e.mjs` (`EMC_MODE=contracted`): **`CONTRACT_DIRECT_REVOKED: PASS`** (5/5 `403`/`42501`), **`LEGACY_ROUTES_AFTER_CONTRACT: PASS`** (`/api/cinema`, `/api/resources`, `reading_books`, `wishlist_items`, `rubik_solves`), **`CROSS_OWNER_LEGACY_RPCS: PASS`** (5/5 `owner_isolation_violation`), **`EMC_CONTRACTED_EXIT: 0`**.
+- **Veredicto Opción B:** `LEGACY_COMPATIBILITY: PASS`, `EXPAND_READY: YES`, `MIGRATE_READY: YES`, `CONTRACT_READY: YES`, `ROLLBACK_CERTIFIED: YES`, `SECURITY_READY: YES`, `CI_READY: YES`.
