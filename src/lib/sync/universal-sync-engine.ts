@@ -29,6 +29,7 @@ export type SyncEntityDomain =
   | "ink_pages"
   | "rubik_solves"
   | "learning_resources"
+  | "knitting_projects"
   | "rubik_cubes";
 
 export type SyncStatusLabel =

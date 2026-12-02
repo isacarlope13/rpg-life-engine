@@ -23,7 +23,8 @@ export type ReleaseBDomain =
   | "ink_notebooks"
   | "ink_pages"
   | "rubik_solves"
-  | "learning_resources";
+  | "learning_resources"
+  | "knitting_projects";
 
 export interface UniversalStoredRow {
   ownerId: string;
@@ -33,8 +34,9 @@ export interface UniversalStoredRow {
   payload: Record<string, unknown>;
   payloadHash: string;
   deletedAt: string | null;
+  purgedAt?: string | null;
   updatedAt: string;
-  lastAction: "create" | "edit" | "delete" | "restore";
+  lastAction: "create" | "edit" | "delete" | "restore" | "purge";
 }
 
 export interface UniversalSyncStore {
@@ -60,6 +62,7 @@ export interface UniversalSyncStore {
 export interface UniversalSyncRecordInput extends SyncRecordEnvelope {
   expectedVersion?: number;
   restore?: boolean;
+  purge?: boolean;
 }
 
 export interface UniversalSyncApplyResult {
@@ -239,6 +242,32 @@ export function sanitizeDomainPayload(domain: ReleaseBDomain, raw: Record<string
       progressPercent: Math.max(0, Math.min(100, Math.floor(Number(raw.progressPercent ?? raw.progress_percent) || 0))),
     };
   }
+  if (domain === "knitting_projects") {
+    const rawStatus = String(raw.status ?? "in_progress");
+    const safeStatus = ["in_progress", "paused", "completed", "archived"].includes(rawStatus)
+      ? rawStatus
+      : "in_progress";
+    const linkedSnapshot =
+      raw.linkedPatternSnapshot ?? raw.linked_pattern_snapshot ?? raw.linked_filet_pattern ?? null;
+    return {
+      name: String(raw.name ?? "Proyecto de Tejido").trim().slice(0, 180) || "Proyecto de Tejido",
+      technique: String(raw.technique ?? "Crochet").trim().slice(0, 60) || "Crochet",
+      totalRowsTarget: Math.max(1, Math.min(100000, Math.floor(Number(raw.totalRowsTarget ?? raw.total_rows_target) || 50))),
+      completedRows: Math.max(0, Math.min(100000, Math.floor(Number(raw.completedRows ?? raw.completed_rows) || 0))),
+      yarnDetails: String(raw.yarnDetails ?? raw.yarn_details ?? "").slice(0, 500),
+      status: safeStatus,
+      linkedPatternId: typeof (raw.linkedPatternId ?? raw.linked_pattern_id) === "string"
+        ? String(raw.linkedPatternId ?? raw.linked_pattern_id).slice(0, 120)
+        : null,
+      linkedPatternVersionId: typeof (raw.linkedPatternVersionId ?? raw.linked_pattern_version_id) === "string"
+        ? String(raw.linkedPatternVersionId ?? raw.linked_pattern_version_id).slice(0, 120)
+        : null,
+      linkedPatternSnapshot:
+        linkedSnapshot && typeof linkedSnapshot === "object"
+          ? (linkedSnapshot as Record<string, unknown>)
+          : null,
+    };
+  }
   // reading_books
   const totalPages = Math.max(0, Math.min(50000, Math.floor(Number(raw.totalPages ?? raw.total_pages) || 0)));
   const pagesRead = Math.max(0, Math.min(totalPages || 50000, Math.floor(Number(raw.pagesRead ?? raw.pages_read) || 0)));
@@ -290,8 +319,9 @@ export async function applyUniversalSyncRecords(
 
     const sanitized = sanitizeDomainPayload(domain, rec.payload ?? {});
     const payloadHash = computePayloadHash(sanitized);
-    const isDelete = Boolean(rec.deletedAt);
-    const isRestore = Boolean(rec.restore) && !isDelete;
+    const isPurge = Boolean(rec.purge) && domain === "knitting_projects";
+    const isDelete = Boolean(rec.deletedAt) && !isPurge;
+    const isRestore = Boolean(rec.restore) && !isDelete && !isPurge;
     const expected = typeof rec.expectedVersion === "number" && rec.expectedVersion >= 1 ? Math.floor(rec.expectedVersion) : null;
 
     if (expected === null) {
@@ -346,10 +376,11 @@ export async function applyUniversalSyncRecords(
 
     // Detección de replay idempotente tras pérdida de ACK (versión ya avanzó a expected + 1 con el mismo efecto)
     if (existing.version === expected + 1) {
+      const samePurge = isPurge && Boolean(existing.purgedAt) && existing.lastAction === "purge";
       const sameDelete = isDelete && Boolean(existing.deletedAt) && existing.lastAction === "delete";
       const sameRestore = isRestore && !existing.deletedAt && existing.lastAction === "restore";
-      const sameEdit = !isDelete && !isRestore && !existing.deletedAt && existing.payloadHash === payloadHash;
-      if (sameDelete || sameRestore || sameEdit) {
+      const sameEdit = !isDelete && !isRestore && !isPurge && !existing.deletedAt && existing.payloadHash === payloadHash;
+      if (samePurge || sameDelete || sameRestore || sameEdit) {
         applied.push(clientId);
         replayed.push(clientId);
         serverVersions[clientId] = existing.version;
@@ -357,8 +388,18 @@ export async function applyUniversalSyncRecords(
       }
     }
 
-    // Protección de tombstones: no se permite editar un registro eliminado sin restore explícito
-    if (existing.deletedAt && !isRestore) {
+    // Protección de purgado definitivo: nunca puede restaurarse ni editarse
+    if (existing.purgedAt) {
+      conflicts.push({
+        clientId,
+        reason: "Registro purgado definitivamente: no puede editarse ni restaurarse.",
+        remoteRecord: toEnvelope(existing),
+      });
+      continue;
+    }
+
+    // Protección de tombstones: no se permite editar un registro eliminado sin restore o purge explícito
+    if (existing.deletedAt && !isRestore && !isPurge) {
       conflicts.push({
         clientId,
         reason: "Tombstone protegido: el registro está en la papelera y requiere restauración explícita.",
@@ -367,13 +408,24 @@ export async function applyUniversalSyncRecords(
       continue;
     }
 
+    // Purgado definitivo solo permitido sobre registros ya en papelera
+    if (isPurge && !existing.deletedAt) {
+      conflicts.push({
+        clientId,
+        reason: "Purgado definitivo requiere que el proyecto esté primero en la papelera.",
+        remoteRecord: toEnvelope(existing),
+      });
+      continue;
+    }
+
     const nextRow: Omit<UniversalStoredRow, "ownerId" | "domain" | "clientId"> = {
       version: expected + 1,
-      payload: isDelete || isRestore ? existing.payload : sanitized,
-      payloadHash: isDelete || isRestore ? existing.payloadHash : payloadHash,
-      deletedAt: isDelete ? (rec.deletedAt ?? nowIso()) : null,
+      payload: isDelete || isRestore || isPurge ? existing.payload : sanitized,
+      payloadHash: isDelete || isRestore || isPurge ? existing.payloadHash : payloadHash,
+      deletedAt: isPurge ? (existing.deletedAt ?? nowIso()) : isDelete ? (rec.deletedAt ?? nowIso()) : null,
+      purgedAt: isPurge ? nowIso() : existing.purgedAt ?? null,
       updatedAt: nowIso(),
-      lastAction: isDelete ? "delete" : isRestore ? "restore" : "edit",
+      lastAction: isPurge ? "purge" : isDelete ? "delete" : isRestore ? "restore" : "edit",
     };
 
     let upd: { updated: boolean };
@@ -384,7 +436,7 @@ export async function applyUniversalSyncRecords(
         clientId,
         expectedVersion: expected,
         nextRow,
-        requireDeleted: isRestore,
+        requireDeleted: isRestore || isPurge,
       });
     } catch (err) {
       if (err instanceof UniversalStoreError && err.code === "23503") {
@@ -461,7 +513,7 @@ export class InMemoryUniversalSyncStore implements UniversalSyncStore {
   }) {
     const limit = Math.max(1, Math.min(100, params.limit ?? 50));
     const matching = [...this.rows.values()]
-      .filter((r) => r.ownerId === params.ownerId && r.domain === params.domain && (params.view === "trash" ? Boolean(r.deletedAt) : !r.deletedAt))
+      .filter((r) => !r.purgedAt && r.ownerId === params.ownerId && r.domain === params.domain && (params.view === "trash" ? Boolean(r.deletedAt) : !r.deletedAt))
       .sort((a, b) => (b.updatedAt + "|" + b.clientId).localeCompare(a.updatedAt + "|" + a.clientId));
 
     const startIdx = params.cursor
@@ -500,6 +552,7 @@ const DOMAIN_META: Record<ReleaseBDomain, { table: string; rpc: string; searchCo
   ink_pages: { table: "ink_pages", rpc: "apply_ink_page", searchCol: "title" },
   rubik_solves: { table: "rubik_solves", rpc: "apply_rubik_solve", searchCol: "cube_type" },
   learning_resources: { table: "building_resources", rpc: "apply_learning_resource", searchCol: "title" },
+  knitting_projects: { table: "knitting_projects", rpc: "apply_knitting_project", searchCol: "name" },
 };
 
 function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<string, unknown>): UniversalStoredRow {
@@ -512,8 +565,9 @@ function dbRowToStored(domain: ReleaseBDomain, ownerId: string, row: Record<stri
     payload,
     payloadHash: computePayloadHash(payload),
     deletedAt: typeof row.deleted_at === "string" ? row.deleted_at : null,
+    purgedAt: typeof row.purged_at === "string" ? row.purged_at : null,
     updatedAt: typeof row.updated_at === "string" ? row.updated_at : new Date().toISOString(),
-    lastAction: (["create", "edit", "delete", "restore"].includes(String(row.last_action))
+    lastAction: (["create", "edit", "delete", "restore", "purge"].includes(String(row.last_action))
       ? String(row.last_action)
       : "edit") as UniversalStoredRow["lastAction"],
   };
@@ -678,6 +732,20 @@ function payloadToRpcFields(domain: ReleaseBDomain, payload: Record<string, unkn
       deleted_at: deletedAt,
     };
   }
+  if (domain === "knitting_projects") {
+    return {
+      name: payload.name ?? "Proyecto de Tejido",
+      technique: payload.technique ?? "Crochet",
+      total_rows_target: payload.totalRowsTarget ?? 50,
+      completed_rows: payload.completedRows ?? 0,
+      yarn_details: payload.yarnDetails ?? "",
+      status: payload.status ?? "in_progress",
+      linked_pattern_id: payload.linkedPatternId ?? null,
+      linked_pattern_version_id: payload.linkedPatternVersionId ?? null,
+      linked_pattern_snapshot: payload.linkedPatternSnapshot ?? null,
+      deleted_at: deletedAt,
+    };
+  }
   return {
     title: payload.title,
     author: payload.author,
@@ -770,6 +838,9 @@ export function createSupabaseUniversalStore(
         .select("*")
         .eq("user_id", ownerId);
       query = view === "trash" ? query.not("deleted_at", "is", null) : query.is("deleted_at", null);
+      if (domain === "knitting_projects") {
+        query = query.is("purged_at", null);
+      }
       query = query.order(col, { ascending: false }).order("id", { ascending: false }).limit(size + 1);
       if (cursor) {
         const [date, id] = cursor.split("|");

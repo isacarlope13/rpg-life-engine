@@ -60,6 +60,7 @@ import {
   saveFiletStudioWorkspaceSafe,
 } from "@/lib/sanctuary/filet-crochet-store";
 import { FiletComposerPanel } from "@/components/sanctuary/filet-composer-panel";
+import { FiletAlphabetLibraryPanel } from "@/components/sanctuary/filet-alphabet-library-panel";
 import { FiletRestorePanel } from "@/components/sanctuary/filet-restore-panel";
 import {
   FiletGuidedSession,
@@ -102,7 +103,7 @@ interface FiletCrochetStudioProps {
   activeProject?: KnittingProject;
   projects?: KnittingProject[];
   sessions?: SkillSessionRecord[];
-  initialStudioMode?: "alphabet" | "composer" | "backups" | "digitizer" | "guided" | "export";
+  initialStudioMode?: "alphabet" | "library" | "composer" | "backups" | "digitizer" | "guided" | "export";
   onSelectProject?: (projectId: string) => void;
   onCreateProjectFromPattern?: (params: {
     name: string;
@@ -173,7 +174,7 @@ export function FiletCrochetStudio({
   sessionBridge,
 }: FiletCrochetStudioProps) {
   const [studioMode, setStudioMode] = useState<
-    "alphabet" | "composer" | "backups" | "digitizer" | "guided" | "export"
+    "alphabet" | "library" | "composer" | "backups" | "digitizer" | "guided" | "export"
   >(initialStudioMode);
   const [incomingPattern, setIncomingPattern] = useState<{
     title: string;
@@ -727,6 +728,7 @@ export function FiletCrochetStudio({
           {(
             [
               { id: "alphabet", label: "1. Editor de Alfabetos y Letras" },
+              { id: "library", label: "📚 Biblioteca de Alfabetos" },
               { id: "composer", label: "2. Compositor Visual y Motor Técnico" },
               { id: "backups", label: "3. Respaldos Privados y Restauración" },
               { id: "digitizer", label: "4. Digitalizador Histórico (PDF/Img)" },
@@ -946,6 +948,17 @@ export function FiletCrochetStudio({
             if (firstCol?.glyphs[0]) {
               setHistory(createMatrixHistory(firstCol.glyphs[0].matrix));
             }
+          }}
+        />
+      )}
+
+      {studioMode === "library" && (
+        <FiletAlphabetLibraryPanel
+          workspace={workspace}
+          onPersistWorkspace={persistWorkspace}
+          onSendMatrixToComposer={({ title, matrix }) => {
+            setIncomingPattern({ title, matrix: cloneBinaryMatrix(matrix) });
+            setStudioMode("composer");
           }}
         />
       )}

@@ -79,7 +79,7 @@ export async function POST(request: Request) {
       typeof operationId !== "string" || !operationIdPattern.test(operationId) ||
       typeof baseRevision !== "number" || !Number.isSafeInteger(baseRevision) || baseRevision < 0 ||
       !isValidFiletWorkspace(workspace) ||
-      Object.keys(workspace).some((key) => !["schemaVersion", "updatedAt", "collections", "patterns", "drafts"].includes(key))) {
+      Object.keys(workspace).some((key) => !["schemaVersion", "updatedAt", "collections", "patterns", "drafts", "alphabetLibraries"].includes(key))) {
     return reply(session, { error: "Operación de sincronización inválida" }, 400);
   }
   const { data, error } = await supabaseAdmin.rpc("save_filet_workspace_v1", {

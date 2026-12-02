@@ -271,6 +271,34 @@ export class UniversalDomainSyncController<T extends Record<string, unknown> = R
     return this.entities.get(clientId)!;
   }
 
+  /** Purgado definitivo (solo para entidades ya en papelera; irreversible). */
+  async purge(clientId: string): Promise<void> {
+    const cur = this.entities.get(clientId);
+    if (!cur || !cur.deletedAt) {
+      throw new Error(`El registro debe estar en papelera antes de purgarse definitivamente: ${clientId}`);
+    }
+    const expectedVersion = cur.version;
+    const now = this.nowIso();
+    const purgeEnvelope: SyncRecordEnvelope & { purge?: boolean } = {
+      clientId,
+      ownerId: this.ownerId,
+      domain: this.domain,
+      version: expectedVersion + 1,
+      updatedAt: now,
+      deletedAt: cur.deletedAt,
+      payload: cur.payload,
+      purge: true,
+    };
+    await this.queue.enqueue({
+      kind: "delete",
+      expectedVersion,
+      record: purgeEnvelope,
+    });
+    this.entities.delete(clientId);
+    this.persistCache();
+    if (this.isOnline()) await this.flush();
+  }
+
   async flush() {
     return this.queue.flush(this.createQueueTransport(), { isOnline: this.isOnline() });
   }

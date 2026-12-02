@@ -17,10 +17,11 @@ export type FiletCell = 0 | 1;
 export type BinaryMatrix = FiletCell[][];
 
 import type { HistoricalGlyphProvenance } from "./filet-digitizer-engine.ts";
+import type { AlphabetLibraryRecord } from "./filet-alphabet-library.ts";
 
 export const FILET_MIN_DIM = 1;
 export const FILET_MAX_GLYPH_DIM = 160;
-export const FILET_MAX_PATTERN_DIM = 200;
+export const FILET_MAX_PATTERN_DIM = 256;
 export const FILET_DEFAULT_HISTORY_DEPTH = 50;
 
 export type FiletReferenceSourceType =
@@ -334,6 +335,8 @@ export interface FiletStudioWorkspace {
   patterns: FiletVersionedPattern[];
   /** Opcional (Fase 2): borradores de trabajo del compositor visual. */
   drafts?: FiletComposerDraft[];
+  /** Opcional (Biblioteca de Alfabetos): colecciones tipográficas independientes con glifos versionados. */
+  alphabetLibraries?: AlphabetLibraryRecord[];
   updatedAt: string;
 }
 

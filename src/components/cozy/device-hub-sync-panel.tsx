@@ -30,6 +30,7 @@ const RELEASE_B_DOMAINS: Array<{ domain: ReleaseBDomain; label: string }> = [
   { domain: "ink_pages", label: "Páginas Ink" },
   { domain: "rubik_solves", label: "Rubik (Solves)" },
   { domain: "learning_resources", label: "Recursos de Estudio" },
+  { domain: "knitting_projects", label: "Proyectos Filet / Tejido" },
 ];
 
 const ALL_ADAPTERS: EntityAdapter[] = [
