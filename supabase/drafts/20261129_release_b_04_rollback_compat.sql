@@ -40,5 +40,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.cinema_entries,
   public.reading_books,
   public.wishlist_items,
-  public.rubik_solves
+  public.rubik_solves,
+  public.knitting_projects
 TO authenticated;

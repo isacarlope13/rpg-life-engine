@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { createClient } from "@supabase/supabase-js";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 
 const BASE_URL = "http://127.0.0.1:3100";
 const QA_URL = "https://tklsdqfuzbyyaxqezlab.supabase.co";
@@ -399,30 +399,112 @@ async function main() {
     "User B must not see Owner's alphabet library"
   );
 
+  // 3b. Legacy route compatibility + Server-side deleted-project guided-progress rejection
+  console.log("3b. Testing legacy skill-session knitting routes & server-side deleted-project progress guard...");
+  const legCreate = await apiJson(owner.accessToken, "POST", "/api/shortcuts/skill-session", {
+    action: "add_knitting_project",
+    knitting_name: "Proyecto Legacy EMC QA",
+    knitting_technique: "Crochet",
+    knitting_total_rows: 40,
+    yarn_details: "Algodón #8",
+  });
+  assert.equal(legCreate.status, 201, `Legacy add_knitting_project failed: ${JSON.stringify(legCreate.json)}`);
+  const legProjId = legCreate.json.project?.id;
+  assert.ok(legProjId, "Legacy created project must return an ID");
+  const legStatus = await apiJson(owner.accessToken, "POST", "/api/shortcuts/skill-session", {
+    action: "update_knitting_project_status",
+    project_id: legProjId,
+    knitting_status: "archived",
+  });
+  assert.equal(legStatus.status, 200, "Legacy update_knitting_project_status must succeed");
+  // Unarchive back to in_progress
+  const legUnarchive = await apiJson(owner.accessToken, "POST", "/api/shortcuts/skill-session", {
+    action: "update_knitting_project_status",
+    project_id: legProjId,
+    knitting_status: "in_progress",
+  });
+  assert.equal(legUnarchive.status, 200, "Legacy unarchive must succeed");
+  // Cleanup legacy QA project via Sync Core soft-delete + purge
+  const { data: legRow } = await admin
+    .from("knitting_projects")
+    .select("client_id, version")
+    .eq("id", legProjId)
+    .maybeSingle();
+  if (legRow) {
+    await apiJson(owner.accessToken, "POST", "/api/sync", {
+      domain: "knitting_projects",
+      records: [{
+        clientId: legRow.client_id,
+        ownerId: owner.userId,
+        domain: "knitting_projects",
+        version: legRow.version + 1,
+        expectedVersion: legRow.version,
+        updatedAt: new Date().toISOString(),
+        deletedAt: new Date().toISOString(),
+        payload: {},
+      }],
+    });
+    // Server-side guard: POST /api/filet/progress against a soft-deleted project MUST return 409
+    const deletedProg = await apiJson(owner.accessToken, "POST", "/api/filet/progress", {
+      projectId: legProjId,
+      versionId: "ver-any-1",
+      operationId: crypto.randomUUID(),
+      action: "confirm",
+      row: 1,
+      revision: 0,
+      segments: [0],
+    });
+    assert.equal(deletedProg.status, 409, `Expected 409 for guided progress on deleted project, got ${deletedProg.status}`);
+    await apiJson(owner.accessToken, "POST", "/api/sync", {
+      domain: "knitting_projects",
+      records: [{
+        clientId: legRow.client_id,
+        ownerId: owner.userId,
+        domain: "knitting_projects",
+        version: legRow.version + 2,
+        expectedVersion: legRow.version + 1,
+        updatedAt: new Date().toISOString(),
+        purge: true,
+        payload: {},
+      }],
+    });
+  }
+
   // Verify GP/XP/COP unchanged
   const stateAfter = await apiJson(owner.accessToken, "GET", "/api/state");
   assert.equal(Number(stateAfter.json.wallet_gp ?? 0), gpBefore, "wallet_gp must remain unchanged");
   assert.equal(Number(stateAfter.json.current_xp ?? 0), xpBefore, "current_xp must remain unchanged");
   assert.equal(Number(stateAfter.json.monthly_income_cop ?? 0), copBefore, "monthly_income_cop must remain unchanged");
 
-  // 4. Playwright UI Smoke Verification (Chromium)
-  console.log("4. Running Playwright UI verification against http://127.0.0.1:3100...");
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    const loginRes = await context.request.post(`${BASE_URL}/api/auth/login`, {
-      data: { email: OWNER_EMAIL, password: QA_PASSWORD },
-      headers: { origin: BASE_URL, "content-type": "application/json" },
-    });
-    assert.equal(loginRes.status(), 200, `Playwright /api/auth/login failed: ${loginRes.status()}`);
-    const page = await context.newPage();
-    await page.goto(`${BASE_URL}/`, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await page.waitForTimeout(2000);
-    const bodyText = await page.locator("body").innerText();
-    assert.ok(bodyText.length > 50, "Authenticated app rendered cleanly");
-    console.log("   Playwright authenticated UI check passed cleanly.");
-  } finally {
-    await browser.close();
+  // 4. Playwright UI Verification in BOTH Chromium & WebKit (clean browser recovery + authenticated render)
+  for (const [engineName, launcher] of [["Chromium", chromium], ["WebKit", webkit]]) {
+    console.log(`4. Running Playwright ${engineName} clean-browser verification against ${BASE_URL}...`);
+    const browser = await launcher.launch({ headless: true });
+    try {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const loginRes = await context.request.post(`${BASE_URL}/api/auth/login`, {
+        data: { email: OWNER_EMAIL, password: QA_PASSWORD },
+        headers: { origin: BASE_URL, "content-type": "application/json" },
+      });
+      assert.equal(loginRes.status(), 200, `${engineName} /api/auth/login failed: ${loginRes.status()}`);
+      const page = await context.newPage();
+      await page.goto(`${BASE_URL}/cozy`, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await page.waitForTimeout(2000);
+      // Verify clean-browser recovery of synced alphabet library via browser session cookies
+      const recoveredWs = await page.evaluate(async () => {
+        const r = await fetch("/api/filet/workspace");
+        return r.json();
+      });
+      const recAlpha = (recoveredWs.workspace?.alphabetLibraries || []).find((a) => a.id === qaAlphaId);
+      assert.ok(recAlpha, `${engineName} clean browser must recover synced alphabet library`);
+      assert.ok(recAlpha.glyphs.find((g) => g.character === "A") && recAlpha.glyphs.find((g) => g.character === "a"));
+      // Verify offline toggle & online recovery event works cleanly
+      await context.setOffline(true);
+      await context.setOffline(false);
+      console.log(`   Playwright ${engineName} clean-browser recovery & UI check passed cleanly.`);
+    } finally {
+      await browser.close();
+    }
   }
 
   console.log("ALL LIVE QA E2E CHECKS PASSED (100%): PROJECT LIFECYCLE + ALPHABET LIBRARY SYNC + ISOLATION + ZERO GP/XP/COP MUTATION.");

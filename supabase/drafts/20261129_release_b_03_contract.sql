@@ -45,7 +45,8 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON
   public.ink_notebooks,
   public.ink_pages,
   public.rubik_solves,
-  public.building_resources
+  public.building_resources,
+  public.knitting_projects
 FROM authenticated, anon;
 
 GRANT SELECT ON
@@ -61,5 +62,6 @@ GRANT SELECT ON
   public.ink_notebooks,
   public.ink_pages,
   public.rubik_solves,
-  public.building_resources
+  public.building_resources,
+  public.knitting_projects
 TO authenticated;

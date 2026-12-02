@@ -36,6 +36,51 @@ ALTER TABLE public.knitting_projects ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.knitting_projects FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.knitting_projects TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.fn_knitting_projects_compat_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.client_id := COALESCE(NULLIF(NEW.client_id, ''), NEW.id::text, gen_random_uuid()::text);
+    NEW.version := GREATEST(1, COALESCE(NEW.version, 1));
+    NEW.created_at := COALESCE(NEW.created_at, now());
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.id IS DISTINCT FROM OLD.id THEN
+      RAISE EXCEPTION 'knitting_projects: id is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+      RAISE EXCEPTION 'knitting_projects: user_id is immutable' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.client_id IS DISTINCT FROM OLD.client_id THEN
+      RAISE EXCEPTION 'knitting_projects: client_id is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.purged_at IS NOT NULL THEN
+      RAISE EXCEPTION 'knitting_projects: purged project is immutable' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.version IS NULL OR NEW.version = OLD.version THEN
+      -- Compatibilidad con confirm_filet_row_atomic_v1, undo_filet_row_atomic_v1,
+      -- complete_skill_session_atomic y rollback a Release A sin romper CAS monotónico.
+      NEW.version := OLD.version + 1;
+    ELSIF NEW.version <> OLD.version + 1 THEN
+      RAISE EXCEPTION 'knitting_projects: version must increment monotonically by +1 (expected %, got %)',
+        OLD.version + 1, NEW.version
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.created_at := OLD.created_at;
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -46,14 +91,10 @@ BEGIN
       ON public.knitting_projects FOR SELECT
       USING (auth.uid() = user_id);
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_trigger
-    WHERE tgrelid = 'public.knitting_projects'::regclass AND tgname = 'trg_knitting_projects_guard'
-  ) THEN
-    CREATE TRIGGER trg_knitting_projects_guard
-      BEFORE INSERT OR UPDATE ON public.knitting_projects
-      FOR EACH ROW EXECUTE FUNCTION public.fn_release_b_version_guard();
-  END IF;
+  DROP TRIGGER IF EXISTS trg_knitting_projects_guard ON public.knitting_projects;
+  CREATE TRIGGER trg_knitting_projects_guard
+    BEFORE INSERT OR UPDATE ON public.knitting_projects
+    FOR EACH ROW EXECUTE FUNCTION public.fn_knitting_projects_compat_guard();
 END $$;
 
 CREATE OR REPLACE FUNCTION public.apply_knitting_project(
@@ -128,6 +169,24 @@ BEGIN
     RETURN v_affected;
   END IF;
 
+  IF p_action = 'delete' AND COALESCE(p_fields->>'allow_active_session', 'false') <> 'true' THEN
+    -- Protección en servidor contra borrado mientras existe una sesión guiada activa reciente con segmentos sin confirmar
+    IF EXISTS (
+      SELECT 1
+      FROM public.knitting_projects kp
+      JOIN public.filet_guided_progress fgp
+        ON fgp.project_id = kp.id AND fgp.user_id = kp.user_id
+      WHERE kp.user_id = p_owner
+        AND kp.client_id = p_client_id
+        AND kp.deleted_at IS NULL
+        AND fgp.updated_at > (v_now - INTERVAL '15 minutes')
+        AND jsonb_array_length(COALESCE(fgp.completed_segments, '[]'::jsonb)) > 0
+    ) THEN
+      RAISE EXCEPTION 'ACTIVE_GUIDED_SESSION: existe una sesión guiada activa en este proyecto; finalízala o páusala antes de eliminarlo'
+        USING ERRCODE = '23503';
+    END IF;
+  END IF;
+
   IF p_action = 'purge' THEN
     -- Explicit hard-purge: only allowed on soft-deleted projects; preserves immutable historical receipts
     -- and never touches library patterns or GP/XP/COP.
@@ -177,3 +236,39 @@ REVOKE ALL ON FUNCTION public.apply_knitting_project(UUID, TEXT, INTEGER, TEXT, 
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.apply_knitting_project(UUID, TEXT, INTEGER, TEXT, JSONB)
   TO authenticated, service_role;
+
+-- Protección adicional en servidor: bloquear progreso guiado (confirm/undo) en proyectos eliminados o purgados
+-- sin modificar la lógica de filas, segmentos, recibos ni idempotencia del motor Filet.
+CREATE OR REPLACE FUNCTION public.fn_block_guided_progress_on_deleted_project()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_deleted TIMESTAMPTZ;
+  v_purged TIMESTAMPTZ;
+BEGIN
+  SELECT deleted_at, purged_at
+    INTO v_deleted, v_purged
+    FROM public.knitting_projects
+   WHERE id = NEW.project_id
+     AND user_id = NEW.user_id;
+
+  IF v_deleted IS NOT NULL OR v_purged IS NOT NULL THEN
+    RAISE EXCEPTION 'PROJECT_DELETED: no se puede modificar el progreso guiado de un proyecto eliminado o purgado'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DO $$
+BEGIN
+  IF to_regclass('public.filet_guided_progress') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS trg_block_guided_progress_deleted ON public.filet_guided_progress;
+    CREATE TRIGGER trg_block_guided_progress_deleted
+      BEFORE INSERT OR UPDATE ON public.filet_guided_progress
+      FOR EACH ROW EXECUTE FUNCTION public.fn_block_guided_progress_on_deleted_project();
+  END IF;
+END $$;

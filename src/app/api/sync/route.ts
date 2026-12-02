@@ -406,21 +406,77 @@ export async function POST(req: Request) {
         ownerId: userId,
         domain,
       }));
-      const result = await applyUniversalSyncRecords(
-        createSupabaseUniversalStore(db as never),
-        userId,
-        domain,
-        sanitizedForOwner
-      );
+      const preConflicts: Array<{ clientId: string; reason: string }> = [];
+      let recordsToApply = sanitizedForOwner;
+
+      // Protección en servidor contra borrado de proyectos de tejido con sesión guiada activa reciente
+      if (domain === "knitting_projects") {
+        const deleteTargets = sanitizedForOwner.filter((r) => Boolean(r.deletedAt) && !r.purge);
+        if (deleteTargets.length > 0) {
+          const clientIds = deleteTargets.map((r) => r.clientId);
+          const { data: projRows } = await db
+            .from("knitting_projects")
+            .select("id, client_id")
+            .eq("user_id", userId)
+            .in("client_id", clientIds);
+          const idToClientId = new Map<string, string>();
+          for (const p of (projRows ?? []) as Array<{ id: string; client_id: string }>) {
+            idToClientId.set(String(p.id), String(p.client_id));
+          }
+          if (idToClientId.size > 0) {
+            const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+            const { data: activeGuided } = await db
+              .from("filet_guided_progress")
+              .select("project_id, completed_segments, updated_at")
+              .eq("user_id", userId)
+              .in("project_id", [...idToClientId.keys()])
+              .gt("updated_at", cutoffIso);
+            const blockedClientIds = new Set<string>();
+            for (const g of (activeGuided ?? []) as Array<{
+              project_id: string;
+              completed_segments?: unknown[];
+            }>) {
+              if (Array.isArray(g.completed_segments) && g.completed_segments.length > 0) {
+                const cid = idToClientId.get(String(g.project_id));
+                if (cid) blockedClientIds.add(cid);
+              }
+            }
+            if (blockedClientIds.size > 0) {
+              recordsToApply = sanitizedForOwner.filter((r) => {
+                if (Boolean(r.deletedAt) && !r.purge && blockedClientIds.has(r.clientId)) {
+                  preConflicts.push({
+                    clientId: r.clientId,
+                    reason:
+                      "ACTIVE_GUIDED_SESSION: existe una sesión guiada activa en este proyecto; finalízala o páusala antes de eliminarlo.",
+                  });
+                  return false;
+                }
+                return true;
+              });
+            }
+          }
+        }
+      }
+
+      const result =
+        recordsToApply.length > 0
+          ? await applyUniversalSyncRecords(
+              createSupabaseUniversalStore(db as never),
+              userId,
+              domain,
+              recordsToApply
+            )
+          : { applied: [], replayed: [], serverVersions: {}, conflicts: [] };
+      const allConflicts = [...preConflicts, ...result.conflicts];
       return NextResponse.json({
         success: true,
-        synced: result.conflicts.length === 0,
-        status: result.conflicts.length > 0 ? "CONFLICTO_REQUIERE_REVISION" : "SINCRONIZADO",
+        synced: allConflicts.length === 0,
+        status: allConflicts.length > 0 ? "CONFLICTO_REQUIERE_REVISION" : "SINCRONIZADO",
         appliedCount: result.applied.length,
         appliedClientIds: result.applied,
         replayedClientIds: result.replayed,
         serverVersions: result.serverVersions,
-        conflicts: result.conflicts,
+        conflicts: allConflicts,
       });
     } catch (e) {
       if (e instanceof UniversalStoreError) {

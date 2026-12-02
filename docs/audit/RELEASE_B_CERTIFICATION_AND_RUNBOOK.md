@@ -127,3 +127,22 @@ Todas las escrituras directas legacy sobre las 5 tablas existentes (`building_re
 - `scripts/qa/release-b-expand-migrate-contract-e2e.mjs` (`EMC_MODE=rollback`): **`ROLLBACK_COMPAT_QA: PASS`** (`EMC_ROLLBACK_EXIT: 0`).
 - `scripts/qa/release-b-expand-migrate-contract-e2e.mjs` (`EMC_MODE=contracted`): **`CONTRACT_DIRECT_REVOKED: PASS`** (5/5 `403`/`42501`), **`LEGACY_ROUTES_AFTER_CONTRACT: PASS`** (`/api/cinema`, `/api/resources`, `reading_books`, `wishlist_items`, `rubik_solves`), **`CROSS_OWNER_LEGACY_RPCS: PASS`** (5/5 `owner_isolation_violation`), **`EMC_CONTRACTED_EXIT: 0`**.
 - **Veredicto Opción B:** `LEGACY_COMPATIBILITY: PASS`, `EXPAND_READY: YES`, `MIGRATE_READY: YES`, `CONTRACT_READY: YES`, `ROLLBACK_CERTIFIED: YES`, `SECURITY_READY: YES`, `CI_READY: YES`.
+
+---
+
+## Integración Final — Filet Studio: Alphabet Library & Project Lifecycle (PR #18 -> PR #17)
+
+- **Alcance integrado:**
+  1. **Biblioteca de Alfabetos, Importador Visual y Editor Individual de Glifos** (`filet-alphabet-library.ts`, `filet-alphabet-library-panel.tsx`, `/api/filet/workspace` con lista blanca `alphabetLibraries` y fusión sin pérdida en `filet-sync-engine.ts` por carácter Unicode exacto `A ≠ a`, `Ñ ≠ ñ`). El motor de lectura Filet (`COLUMN`/`ROW`, `BOTTOM_LEFT`, `SERPENTINE`, PDF vectorial, sesiones guiadas) permaneció intacto; solo se amplió `FILET_MAX_PATTERN_DIM` a `256` (y `/api/filet/progress` a `row <= 256`) para soportar patrones reales `203×147`.
+  2. **Ciclo de vida completo de `knitting_projects`** integrado en Sync Core (`UniversalDomainSyncController`, `DeviceHubTrashPanel`, `DeviceHubSyncPanel`, `AtelierBuilding`): Editar, Duplicar, Archivar/Desarchivar, Eliminar (baja lógica), Restaurar, Sincronización offline sin resurrección y Purgado definitivo con confirmación explícita `"PURGAR"` (preservando recibos históricos, patrones de biblioteca y `delta GP/XP/COP = 0`).
+  3. **Endurecimiento en servidor y Expand–Migrate–Contract:**
+     - Rutas legacy `add_knitting_project`, `update_knitting_project_status` y progreso de filas en `/api/shortcuts/skill-session` migradas a `applyUniversalSyncRecords(..., "knitting_projects", ...)`.
+     - Protección en servidor contra progreso guiado sobre proyectos eliminados/purgados (`POST /api/filet/progress` HTTP 409 + trigger `trg_block_guided_progress_deleted` en `filet_guided_progress`) y contra eliminación de proyectos con sesión guiada activa reciente (`POST /api/sync` + `apply_knitting_project` `ACTIVE_GUIDED_SESSION`).
+     - Trigger compatible `fn_knitting_projects_compat_guard()` que mantiene `purged_at` inmutable y permite `confirm_filet_row_atomic_v1`, `undo_filet_row_atomic_v1`, `complete_skill_session_atomic` y rollback a Release A sin errores de versión.
+- **Orden SQL definitivo en producción (cuando se autorice):**
+  1. `supabase/drafts/20261129_release_b_01_expand.sql` + `supabase/drafts/20261202_filet_project_lifecycle_and_alphabets.sql` (Expand + compat guard + RPC `apply_knitting_project`).
+  2. `supabase/drafts/20261129_release_b_02_migrate.sql` (Migrate backfill).
+  3. Desplegar código integrado de PR #17 en Railway y verificar salud.
+  4. `supabase/drafts/20261129_release_b_03_contract.sql` (Contract SELECT-only en los 14 dominios, incluido `knitting_projects`).
+  5. Rollback de emergencia certificado: revertir Railway a `9447c939-9930-4e0e-82de-2b076717cf29` y ejecutar `supabase/drafts/20261129_release_b_04_rollback_compat.sql` (incluye `knitting_projects` + 5 tablas legacy, cero pérdida de datos).
+- **Veredicto Integrado:** `ALPHABET_LIBRARY_READY: YES`, `GLYPH_IMPORTER_READY: YES`, `PROJECT_LIFECYCLE_READY: YES`, `FILET_ENGINE_REGRESSION: PASS`, `MULTIDEVICE_SYNC: PASS`, `LEGACY_COMPATIBILITY: PASS`, `ROLLBACK_CERTIFIED: YES`, `PHYSICAL_VALIDATION: PENDING`.

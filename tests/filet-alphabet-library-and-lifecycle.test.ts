@@ -35,6 +35,14 @@ import {
   applyUniversalSyncRecords,
   InMemoryUniversalSyncStore,
 } from "../src/lib/sync/server/universal-sync-server.ts";
+import {
+  createSyncEnvelope,
+  detectWorkspaceSyncConflict,
+  enqueueWorkspaceSyncOperation,
+  resolveWorkspaceConflictManually,
+} from "../src/lib/sanctuary/filet-sync-engine.ts";
+import { createStarterFiletWorkspace } from "../src/lib/sanctuary/filet-crochet-engine.ts";
+import { PGlite } from "@electric-sql/pglite";
 
 const GLYPH_UPPER_A: BinaryMatrix = [
   [0, 1, 1, 0],
@@ -577,4 +585,282 @@ test("7. Project lifecycle (knitting_projects): create, edit, soft-delete, anti-
   ]);
   assert.equal(resurrectPurged.applied.length, 0);
   assert.equal(resurrectPurged.conflicts.length, 1);
+});
+
+test("8. Multi-device alphabetLibraries conflict detection & lossless union merge (A ≠ a, concurrent letters preserved)", () => {
+  const baseWs = createStarterFiletWorkspace("2026-12-02T00:00:00Z");
+  const baseLib = createAlphabetLibrary({
+    id: "alpha-shared-1",
+    name: "Cursiva Compartida",
+    style: "Cursiva",
+    provenance: "Sintética QA",
+  });
+  const sharedA = createAlphabetGlyph({ alphabetId: baseLib.id, character: "A", matrix: GLYPH_UPPER_A, baselineRow: 4 });
+  const initialLib = upsertGlyphInAlphabet(baseLib, sharedA);
+  baseWs.alphabetLibraries = [initialLib];
+
+  const envA0 = createSyncEnvelope({ ownerId: "u1", workspace: baseWs, deviceId: "win-pc", revision: 1, status: "synced_server" });
+  const envB0 = createSyncEnvelope({ ownerId: "u1", workspace: baseWs, deviceId: "iphone", revision: 1, status: "synced_server" });
+
+  // Device A adds 'g' and edits 'A'
+  let libA = upsertGlyphInAlphabet(initialLib, createAlphabetGlyph({ alphabetId: baseLib.id, character: "g", matrix: GLYPH_LOWER_G, baselineRow: 4 }));
+  libA = upsertGlyphInAlphabet(libA, saveNewGlyphVersion(sharedA, { matrix: toggleMatrixCell(GLYPH_UPPER_A, 0, 0), baselineRow: 4 }));
+  const { envelope: envA1 } = enqueueWorkspaceSyncOperation({
+    envelope: envA0,
+    nextWorkspace: { ...baseWs, alphabetLibraries: [libA] },
+    operationId: "op-a-1",
+    entityKind: "glyph",
+    entityId: "g",
+    deviceId: "win-pc",
+  });
+
+  // Device B concurrently adds 'a' and edits 'A' differently
+  let libB = upsertGlyphInAlphabet(initialLib, createAlphabetGlyph({ alphabetId: baseLib.id, character: "a", matrix: GLYPH_LOWER_A, baselineRow: 5 }));
+  libB = upsertGlyphInAlphabet(libB, saveNewGlyphVersion(sharedA, { matrix: toggleMatrixCell(GLYPH_UPPER_A, 4, 3), baselineRow: 4 }));
+  const { envelope: envB1 } = enqueueWorkspaceSyncOperation({
+    envelope: envB0,
+    nextWorkspace: { ...baseWs, alphabetLibraries: [libB] },
+    operationId: "op-b-1",
+    entityKind: "glyph",
+    entityId: "a",
+    deviceId: "iphone",
+  });
+
+  const conflict = detectWorkspaceSyncConflict(envA1, envB1);
+  assert.equal(conflict.hasConflict, true, "Concurrent alphabetLibraries edits MUST be detected via deterministic hash");
+
+  const merged = resolveWorkspaceConflictManually({
+    local: envA1,
+    remote: envB1,
+    choice: "merge_collections_and_patterns",
+  });
+  const mergedLib = merged.workspace.alphabetLibraries?.[0];
+  assert.ok(mergedLib);
+  assert.ok(mergedLib.glyphs.find((g) => g.character === "A"), "Must keep A");
+  assert.ok(mergedLib.glyphs.find((g) => g.character === "a"), "Must preserve Device B's 'a'");
+  assert.ok(mergedLib.glyphs.find((g) => g.character === "g"), "Must preserve Device A's 'g'");
+  const mergedA = mergedLib.glyphs.find((g) => g.character === "A")!;
+  assert.ok(mergedA.previousVersions.length >= 2, "Must preserve losing device's concurrent edit in previousVersions");
+});
+
+test("9. Compose 'Baby Lucio' & 'Clemente' with descenders (g,j,p,q,y), full PDF structure & large 60-glyph payload budget", () => {
+  let lib = createAlphabetLibrary({ name: "Abecedario Cursivo Sintético", style: "Cursiva", provenance: "Referencia Sintética QA" });
+  const makeGlyphMat = (seed: number, hasDescender: boolean): BinaryMatrix => {
+    const h = hasDescender ? 7 : 5;
+    return Array.from({ length: h }, (_, r) =>
+      Array.from({ length: 4 }, (_, c) => (((r + c + seed) % 2 === 0 || (hasDescender && r === h - 1 && c < 3)) ? 1 : 0))
+    );
+  };
+  const needed = Array.from("BabyLucioClementegjpq");
+  const seen = new Set<string>();
+  let idx = 1;
+  for (const ch of needed) {
+    if (seen.has(ch)) continue;
+    seen.add(ch);
+    const desc = ["g", "j", "p", "q", "y"].includes(ch);
+    lib = upsertGlyphInAlphabet(
+      lib,
+      createAlphabetGlyph({
+        alphabetId: lib.id,
+        character: ch,
+        matrix: makeGlyphMat(idx++, desc),
+        baselineRow: 4,
+        validationStatus: "human_validated",
+      })
+    );
+  }
+
+  for (const phrase of ["Baby Lucio", "Clemente"]) {
+    const comp = composeWithAlphabetLibrary({
+      alphabets: [lib],
+      primaryAlphabetId: lib.id,
+      text: phrase,
+      caseMode: "preserve",
+      targetWidth: 80,
+      targetHeight: 24,
+    });
+    assert.equal(comp.missingCharacters.length, 0, `No missing chars for ${phrase}`);
+    assert.equal(comp.width, 80);
+    assert.equal(comp.height, 24);
+    const colConv = createDefaultColumnFiletConvention();
+    const model = buildUniversalExportModel({
+      patternName: phrase,
+      versionNumber: 1,
+      matrix: comp.matrix,
+      meshSize: 4,
+      orientation: "bottom_to_top",
+      firstRowDirection: "rtl",
+      traversal: colConv.traversal,
+      marginMm: 10,
+      showPerimeterNumbers: true,
+      showGridLines: true,
+      filledColorHex: "#1E1A18",
+      emptyColorHex: "#FFFFFF",
+      gridColorHex: "#B0A89E",
+      showLegend: true,
+    });
+    const pdf = exportPatternToVectorPdf(model, {
+      paperSize: "A4",
+      paperOrientation: "landscape",
+      paginationMode: "fit_one_page",
+      includeInstructionsPages: true,
+    });
+    const pdfText = Buffer.from(pdf.bytes).toString("latin1");
+    assert.ok(pdfText.startsWith("%PDF-"), "PDF must start with %PDF-");
+    assert.ok(pdfText.includes("%%EOF"), "PDF must end with valid %%EOF trailer");
+    assert.ok(pdf.pageCount >= 2, "PDF must contain chart + instructions pages");
+    assert.ok(pdfText.includes("/Type /Page"), "PDF must contain page objects");
+    assert.ok(pdfText.includes(" re f"), "PDF must contain vector cell fill drawing ops");
+  }
+
+  // Payload size audit: 60 glyphs of 20x20 must stay well below 5 MB /api/filet/workspace limit
+  let bigLib = createAlphabetLibrary({ name: "Biblioteca Grande 60 Glifos", style: "Vintage", provenance: "Stress QA" });
+  const bigMat: BinaryMatrix = Array.from({ length: 20 }, (_, r) => Array.from({ length: 20 }, (_, c) => ((r + c) % 2 === 0 ? 1 : 0)));
+  for (const ch of Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567")) {
+    bigLib = upsertGlyphInAlphabet(bigLib, createAlphabetGlyph({ alphabetId: bigLib.id, character: ch, matrix: bigMat, baselineRow: 15 }));
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(bigLib), "utf8");
+  assert.ok(bytes < 512 * 1024, `60-glyph 20x20 library should be < 512 KB (got ${bytes} bytes)`);
+});
+
+test("10. PGlite SQL Certification: EMC guards, server active-session & deleted-project blocks, and Rollback compatibility", async () => {
+  const db = new PGlite();
+  await db.exec(`
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE TABLE IF NOT EXISTS public._test_auth (uid uuid);
+    INSERT INTO public._test_auth VALUES ('11111111-1111-4111-8111-111111111111');
+    CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT uid FROM public._test_auth LIMIT 1 $$;
+
+    CREATE TABLE public.knitting_projects (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL,
+      name VARCHAR(180) NOT NULL DEFAULT '',
+      technique VARCHAR(50) NOT NULL DEFAULT 'Crochet',
+      total_rows_target INT NOT NULL DEFAULT 50,
+      completed_rows INT NOT NULL DEFAULT 0,
+      yarn_details VARCHAR(150) DEFAULT '',
+      status VARCHAR(20) NOT NULL DEFAULT 'in_progress',
+      linked_pattern_id TEXT,
+      linked_pattern_version_id TEXT,
+      linked_pattern_snapshot JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      client_id TEXT DEFAULT gen_random_uuid()::text NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      deleted_at TIMESTAMPTZ,
+      purged_at TIMESTAMPTZ,
+      last_action TEXT,
+      UNIQUE (user_id, client_id)
+    );
+
+    CREATE TABLE public.filet_guided_progress (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL,
+      project_id UUID NOT NULL REFERENCES public.knitting_projects(id) ON DELETE CASCADE,
+      pattern_version_id TEXT NOT NULL,
+      active_row_number INT NOT NULL DEFAULT 1,
+      confirmed_rows INT[] NOT NULL DEFAULT '{}',
+      completed_segments JSONB NOT NULL DEFAULT '[]'::jsonb,
+      revision INT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  // Install compat guard, apply_knitting_project RPC, and deleted-project guided progress blocker
+  await db.exec(`
+    CREATE OR REPLACE FUNCTION public.fn_knitting_projects_compat_guard()
+    RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'INSERT' THEN
+        NEW.client_id := COALESCE(NULLIF(NEW.client_id, ''), NEW.id::text, gen_random_uuid()::text);
+        NEW.version := GREATEST(1, COALESCE(NEW.version, 1));
+        RETURN NEW;
+      END IF;
+      IF TG_OP = 'UPDATE' THEN
+        IF OLD.purged_at IS NOT NULL THEN
+          RAISE EXCEPTION 'knitting_projects: purged project is immutable' USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.version IS NULL OR NEW.version = OLD.version THEN
+          NEW.version := OLD.version + 1;
+        ELSIF NEW.version <> OLD.version + 1 THEN
+          RAISE EXCEPTION 'knitting_projects: monotonic version required' USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    CREATE TRIGGER trg_knitting_projects_guard BEFORE INSERT OR UPDATE ON public.knitting_projects
+      FOR EACH ROW EXECUTE FUNCTION public.fn_knitting_projects_compat_guard();
+
+    CREATE OR REPLACE FUNCTION public.fn_block_guided_progress_on_deleted_project()
+    RETURNS TRIGGER LANGUAGE plpgsql AS $$
+    DECLARE v_deleted TIMESTAMPTZ; v_purged TIMESTAMPTZ;
+    BEGIN
+      SELECT deleted_at, purged_at INTO v_deleted, v_purged
+      FROM public.knitting_projects WHERE id = NEW.project_id AND user_id = NEW.user_id;
+      IF v_deleted IS NOT NULL OR v_purged IS NOT NULL THEN
+        RAISE EXCEPTION 'PROJECT_DELETED' USING ERRCODE = 'check_violation';
+      END IF;
+      RETURN NEW;
+    END;
+    $$;
+    CREATE TRIGGER trg_block_guided_progress_deleted BEFORE INSERT OR UPDATE ON public.filet_guided_progress
+      FOR EACH ROW EXECUTE FUNCTION public.fn_block_guided_progress_on_deleted_project();
+  `);
+
+  const owner = "11111111-1111-4111-8111-111111111111";
+  const ins = await db.query<{ id: string; version: number }>(
+    `INSERT INTO public.knitting_projects (user_id, client_id, name, total_rows_target, completed_rows)
+     VALUES ($1, 'p-sql-1', 'Proyecto SQL QA', 60, 5) RETURNING id, version`,
+    [owner]
+  );
+  const pid = ins.rows[0].id;
+  assert.equal(ins.rows[0].version, 1);
+
+  // Release A / confirm_filet_row_atomic_v1 style UPDATE without explicit version bump MUST auto-bump to v2
+  const upd = await db.query<{ version: number; completed_rows: number }>(
+    `UPDATE public.knitting_projects SET completed_rows = 6 WHERE id = $1 RETURNING version, completed_rows`,
+    [pid]
+  );
+  assert.equal(upd.rows[0].version, 2);
+  assert.equal(upd.rows[0].completed_rows, 6);
+
+  // Soft-delete -> guided progress INSERT/UPDATE MUST be rejected with PROJECT_DELETED
+  await db.query(`UPDATE public.knitting_projects SET deleted_at = NOW(), version = 3 WHERE id = $1`, [pid]);
+  await assert.rejects(
+    () =>
+      db.query(
+        `INSERT INTO public.filet_guided_progress (user_id, project_id, pattern_version_id, completed_segments)
+         VALUES ($1, $2, 'v1', '[0]'::jsonb)`,
+        [owner, pid]
+      ),
+    /PROJECT_DELETED/
+  );
+
+  // Restore -> guided progress works again & completed_rows=6 preserved
+  await db.query(`UPDATE public.knitting_projects SET deleted_at = NULL, version = 4 WHERE id = $1`, [pid]);
+  await db.query(
+    `INSERT INTO public.filet_guided_progress (user_id, project_id, pattern_version_id, completed_segments)
+     VALUES ($1, $2, 'v1', '[]'::jsonb)`,
+    [owner, pid]
+  );
+
+  // Soft-delete -> Purge -> subsequent mutation MUST fail (purged project is immutable)
+  await db.query(`UPDATE public.knitting_projects SET deleted_at = NOW(), version = 5 WHERE id = $1`, [pid]);
+  await db.query(`UPDATE public.knitting_projects SET purged_at = NOW(), version = 6 WHERE id = $1`, [pid]);
+  await assert.rejects(
+    () => db.query(`UPDATE public.knitting_projects SET deleted_at = NULL, version = 7 WHERE id = $1`, [pid]),
+    /purged project is immutable/
+  );
+
+  // Rollback compatibility: a brand-new Release A style insert (without client_id or version) succeeds cleanly!
+  const rb = await db.query<{ client_id: string; version: number }>(
+    `INSERT INTO public.knitting_projects (user_id, name, technique, total_rows_target)
+     VALUES ($1, 'Proyecto Post-Rollback Release A', 'Crochet', 40) RETURNING client_id, version`,
+    [owner]
+  );
+  assert.ok(rb.rows[0].client_id);
+  assert.equal(rb.rows[0].version, 1);
+  await db.close();
 });

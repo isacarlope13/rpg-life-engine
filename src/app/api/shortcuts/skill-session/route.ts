@@ -536,25 +536,42 @@ export async function POST(req: Request) {
       });
 
       if (isSupabaseConfigured && db) {
+        const clientId =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `knit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const syncRes = await applyUniversalSyncRecords(
+          createSupabaseUniversalStore(db),
+          userId,
+          "knitting_projects",
+          [
+            {
+              clientId,
+              ownerId: userId,
+              domain: "knitting_projects",
+              version: 1,
+              updatedAt: new Date().toISOString(),
+              payload: {
+                name: project.name,
+                technique: project.technique,
+                totalRowsTarget: project.total_rows_target,
+                completedRows: 0,
+                yarnDetails: project.yarn_details || "",
+                status: "in_progress",
+                linkedPatternId: validatedLinkedPattern?.pattern_id ?? null,
+                linkedPatternVersionId: validatedLinkedPattern?.version_id ?? null,
+                linkedPatternSnapshot: validatedLinkedPattern ?? null,
+              },
+            },
+          ]
+        );
         const { data: inserted, error } = await db
           .from("knitting_projects")
-          .insert({
-            user_id: userId,
-            name: project.name,
-            technique: project.technique,
-            total_rows_target: project.total_rows_target,
-            completed_rows: 0,
-            yarn_details: project.yarn_details,
-            status: "in_progress",
-            ...(validatedLinkedPattern && {
-              linked_pattern_id: validatedLinkedPattern.pattern_id,
-              linked_pattern_version_id: validatedLinkedPattern.version_id,
-              linked_pattern_snapshot: validatedLinkedPattern,
-            }),
-          })
           .select("id")
+          .eq("user_id", userId)
+          .eq("client_id", clientId)
           .maybeSingle();
-        if (inserted?.id) {
+        if (syncRes.applied.length > 0 && inserted?.id) {
           project.id = String(inserted.id);
         } else if (validatedLinkedPattern) {
           store.knittingProjects = store.knittingProjects.filter(item => item !== project);
@@ -590,14 +607,41 @@ export async function POST(req: Request) {
 
       const updated = store.updateKnittingProjectStatus(targetId, nextStatus);
       if (isSupabaseConfigured && db && !targetId.startsWith("knit-")) {
-        await db
+        const { data: existingProj } = await db
           .from("knitting_projects")
-          .update({
-            status: nextStatus,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", targetId)
-          .eq("user_id", userId);
+          .select("*")
+          .eq("user_id", userId)
+          .or(`id.eq.${targetId},client_id.eq.${targetId}`)
+          .maybeSingle();
+        if (existingProj && !existingProj.deleted_at && !existingProj.purged_at) {
+          const curVer = Math.max(1, Number(existingProj.version) || 1);
+          await applyUniversalSyncRecords(
+            createSupabaseUniversalStore(db),
+            userId,
+            "knitting_projects",
+            [
+              {
+                clientId: String(existingProj.client_id ?? existingProj.id),
+                ownerId: userId,
+                domain: "knitting_projects",
+                version: curVer + 1,
+                expectedVersion: curVer,
+                updatedAt: new Date().toISOString(),
+                payload: {
+                  name: existingProj.name,
+                  technique: existingProj.technique,
+                  totalRowsTarget: Number(existingProj.total_rows_target) || 50,
+                  completedRows: Number(existingProj.completed_rows) || 0,
+                  yarnDetails: existingProj.yarn_details || "",
+                  status: nextStatus,
+                  linkedPatternId: existingProj.linked_pattern_id ?? null,
+                  linkedPatternVersionId: existingProj.linked_pattern_version_id ?? null,
+                  linkedPatternSnapshot: existingProj.linked_pattern_snapshot ?? null,
+                },
+              },
+            ]
+          );
+        }
       }
       await persistUserCollectionsState({ userId, store, db });
 
@@ -1277,22 +1321,44 @@ export async function POST(req: Request) {
         }
 
         const { data: sbProj } = await targetProjQuery.maybeSingle();
-        if (sbProj && !sbProj.linked_pattern_version_id && !sbProj.linked_pattern_snapshot) {
+        if (
+          sbProj &&
+          !sbProj.deleted_at &&
+          !sbProj.purged_at &&
+          !sbProj.linked_pattern_version_id &&
+          !sbProj.linked_pattern_snapshot
+        ) {
           const newCompletedRows = Math.min(
             Number(sbProj.total_rows_target),
             Number(sbProj.completed_rows) + rowsDelta
           );
-          await db
-            .from("knitting_projects")
-            .update({
-              completed_rows: newCompletedRows,
-              status:
-                newCompletedRows >= Number(sbProj.total_rows_target)
-                  ? "completed"
-                  : "in_progress",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", sbProj.id);
+          const curVer = Math.max(1, Number(sbProj.version) || 1);
+          await applyUniversalSyncRecords(
+            createSupabaseUniversalStore(db),
+            userId,
+            "knitting_projects",
+            [
+              {
+                clientId: String(sbProj.client_id ?? sbProj.id),
+                ownerId: userId,
+                domain: "knitting_projects",
+                version: curVer + 1,
+                expectedVersion: curVer,
+                updatedAt: new Date().toISOString(),
+                payload: {
+                  name: sbProj.name,
+                  technique: sbProj.technique,
+                  totalRowsTarget: Number(sbProj.total_rows_target) || 50,
+                  completedRows: newCompletedRows,
+                  yarnDetails: sbProj.yarn_details || "",
+                  status:
+                    newCompletedRows >= Number(sbProj.total_rows_target)
+                      ? "completed"
+                      : "in_progress",
+                },
+              },
+            ]
+          );
         }
       }
     }
