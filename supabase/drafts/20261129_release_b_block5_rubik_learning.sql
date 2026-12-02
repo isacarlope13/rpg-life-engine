@@ -9,6 +9,7 @@ ALTER TABLE public.rubik_solves ADD COLUMN IF NOT EXISTS updated_at timestamptz 
 ALTER TABLE public.rubik_solves ADD COLUMN IF NOT EXISTS last_action text;
 
 UPDATE public.rubik_solves SET client_id = id::text WHERE client_id IS NULL;
+ALTER TABLE public.rubik_solves ALTER COLUMN client_id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.rubik_solves ALTER COLUMN client_id SET NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS rubik_solves_user_client_unique ON public.rubik_solves (user_id, client_id);
@@ -16,7 +17,8 @@ CREATE INDEX IF NOT EXISTS idx_rubik_solves_active ON public.rubik_solves (user_
 CREATE INDEX IF NOT EXISTS idx_rubik_solves_trash ON public.rubik_solves (user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL;
 
 ALTER TABLE public.rubik_solves ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.rubik_solves FROM PUBLIC, anon, authenticated, service_role;
+-- Expand phase: keep anon blocked; direct authenticated writes revoked in Contract (03_contract_revoke_direct_writes.sql)
+REVOKE ALL ON TABLE public.rubik_solves FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.rubik_solves TO authenticated, service_role;
 
 DO $$
@@ -37,6 +39,7 @@ ALTER TABLE public.building_resources ADD COLUMN IF NOT EXISTS progress_percent 
 ALTER TABLE public.building_resources ADD COLUMN IF NOT EXISTS last_action text;
 
 UPDATE public.building_resources SET client_id = id::text WHERE client_id IS NULL;
+ALTER TABLE public.building_resources ALTER COLUMN client_id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.building_resources ALTER COLUMN client_id SET NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS building_resources_user_client_unique ON public.building_resources (user_id, client_id);
@@ -44,7 +47,8 @@ CREATE INDEX IF NOT EXISTS idx_building_resources_active ON public.building_reso
 CREATE INDEX IF NOT EXISTS idx_building_resources_trash ON public.building_resources (user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL;
 
 ALTER TABLE public.building_resources ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.building_resources FROM PUBLIC, anon, authenticated, service_role;
+-- Expand phase: keep anon blocked; direct authenticated writes revoked in Contract (03_contract_revoke_direct_writes.sql)
+REVOKE ALL ON TABLE public.building_resources FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.building_resources TO authenticated, service_role;
 
 DO $$

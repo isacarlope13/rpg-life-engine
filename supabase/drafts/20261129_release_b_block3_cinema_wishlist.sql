@@ -9,6 +9,7 @@ ALTER TABLE public.cinema_entries ADD COLUMN IF NOT EXISTS deleted_at timestampt
 ALTER TABLE public.cinema_entries ADD COLUMN IF NOT EXISTS last_action text;
 
 UPDATE public.cinema_entries SET client_id = id::text WHERE client_id IS NULL;
+ALTER TABLE public.cinema_entries ALTER COLUMN client_id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.cinema_entries ALTER COLUMN client_id SET NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS cinema_entries_user_client_unique ON public.cinema_entries (user_id, client_id);
@@ -16,7 +17,8 @@ CREATE INDEX IF NOT EXISTS idx_cinema_entries_active ON public.cinema_entries (u
 CREATE INDEX IF NOT EXISTS idx_cinema_entries_trash ON public.cinema_entries (user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL;
 
 ALTER TABLE public.cinema_entries ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.cinema_entries FROM PUBLIC, anon, authenticated, service_role;
+-- Expand phase: keep anon blocked; direct authenticated writes revoked in Contract (03_contract_revoke_direct_writes.sql)
+REVOKE ALL ON TABLE public.cinema_entries FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.cinema_entries TO authenticated, service_role;
 
 DO $$
@@ -40,6 +42,7 @@ ALTER TABLE public.wishlist_items ADD COLUMN IF NOT EXISTS updated_at timestampt
 ALTER TABLE public.wishlist_items ADD COLUMN IF NOT EXISTS last_action text;
 
 UPDATE public.wishlist_items SET client_id = id::text WHERE client_id IS NULL;
+ALTER TABLE public.wishlist_items ALTER COLUMN client_id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.wishlist_items ALTER COLUMN client_id SET NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS wishlist_items_user_client_unique ON public.wishlist_items (user_id, client_id);
@@ -47,7 +50,8 @@ CREATE INDEX IF NOT EXISTS idx_wishlist_items_active ON public.wishlist_items (u
 CREATE INDEX IF NOT EXISTS idx_wishlist_items_trash ON public.wishlist_items (user_id, deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL;
 
 ALTER TABLE public.wishlist_items ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.wishlist_items FROM PUBLIC, anon, authenticated, service_role;
+-- Expand phase: keep anon blocked; direct authenticated writes revoked in Contract (03_contract_revoke_direct_writes.sql)
+REVOKE ALL ON TABLE public.wishlist_items FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.wishlist_items TO authenticated, service_role;
 
 DO $$

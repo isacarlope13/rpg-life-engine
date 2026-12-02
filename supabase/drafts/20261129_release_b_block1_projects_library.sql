@@ -165,6 +165,7 @@ ALTER TABLE public.reading_books ADD COLUMN IF NOT EXISTS purchase_date text;
 ALTER TABLE public.reading_books ADD COLUMN IF NOT EXISTS store_or_source text;
 
 UPDATE public.reading_books SET client_id = id::text WHERE client_id IS NULL;
+ALTER TABLE public.reading_books ALTER COLUMN client_id SET DEFAULT gen_random_uuid()::text;
 ALTER TABLE public.reading_books ALTER COLUMN client_id SET NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS reading_books_user_client_unique
@@ -177,7 +178,8 @@ CREATE INDEX IF NOT EXISTS idx_reading_books_trash
   WHERE deleted_at IS NOT NULL;
 
 ALTER TABLE public.reading_books ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.reading_books FROM PUBLIC, anon, authenticated, service_role;
+-- Expand phase: keep anon blocked; direct authenticated writes revoked in Contract (03_contract_revoke_direct_writes.sql)
+REVOKE ALL ON TABLE public.reading_books FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.reading_books TO authenticated, service_role;
 
 DO $$

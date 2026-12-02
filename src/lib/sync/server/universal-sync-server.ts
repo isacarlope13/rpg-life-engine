@@ -707,7 +707,10 @@ export interface SupabaseLikeClient {
   rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
 }
 
-export function createSupabaseUniversalStore(db: SupabaseLikeClient): UniversalSyncStore {
+export function createSupabaseUniversalStore(
+  rawDb: SupabaseLikeClient | { from(table: string): unknown; rpc(fn: string, args: Record<string, unknown>): unknown }
+): UniversalSyncStore {
+  const db = rawDb as SupabaseLikeClient;
   return {
     async getByClientId(ownerId, domain, clientId) {
       const { table } = DOMAIN_META[domain];
