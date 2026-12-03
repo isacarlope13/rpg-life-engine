@@ -16,11 +16,18 @@ import {
   type GlyphSourceImageRef,
 } from "../src/lib/sanctuary/filet-alphabet-library.ts";
 import {
+  alignPlacedGlyphs,
+  cloneComposerSnapshot,
   compileFiletTechnicalPattern,
+  createDefaultCanvasSpec,
   createDefaultColumnFiletConvention,
   createFiletTechnicalConvention,
+  movePlacedGlyph,
+  renderComposedCanvas,
   toggleMatrixCell,
+  transformPlacedGlyph,
   type BinaryMatrix,
+  type FiletPlacedGlyph,
 } from "../src/lib/sanctuary/filet-crochet-engine.ts";
 import {
   createDefaultGridCalibration,
@@ -863,4 +870,53 @@ test("10. PGlite SQL Certification: EMC guards, server active-session & deleted-
   assert.ok(rb.rows[0].client_id);
   assert.equal(rb.rows[0].version, 1);
   await db.close();
+});
+
+test("11. Uploaded/saved patterns with inlineMatrix can be freely moved, aligned, transformed & compiled by Filet engine", () => {
+  const uploadedPattern: BinaryMatrix = [
+    [1, 0, 1],
+    [1, 1, 1],
+    [0, 1, 0],
+  ];
+  const canvas = { ...createDefaultCanvasSpec(20, 14), borderStyle: "none" as const, borderThickness: 0 };
+  const block: FiletPlacedGlyph = {
+    instanceId: "pat-block-1",
+    glyphId: "pattern:pat-block-1",
+    symbol: "Motivo Subido",
+    x: 2,
+    y: 2,
+    rotation: 0,
+    flipH: false,
+    flipV: false,
+    scaleX: 1,
+    scaleY: 1,
+    inlineMatrix: uploadedPattern,
+  };
+
+  // Render at initial (2, 2)
+  const r1 = renderComposedCanvas(canvas, [block], new Map(), {});
+  assert.equal(r1.matrix[2][2], 1);
+  assert.equal(r1.matrix[3][3], 1);
+  assert.equal(r1.matrix[6][10], 0);
+
+  // Move to (10, 6) — old position (2, 2) must be empty, new position (10, 6) must have the pattern
+  const moved = movePlacedGlyph([block], "pat-block-1", 10, 6);
+  const r2 = renderComposedCanvas(canvas, moved, new Map(), {});
+  assert.equal(r2.matrix[2][2], 0, "Pattern must NOT stay stuck at old coordinates");
+  assert.equal(r2.matrix[6][10], 1);
+  assert.equal(r2.matrix[7][11], 1);
+
+  // Center + rotate 90° + feed untouched Filet technical engine
+  const centered = alignPlacedGlyphs(moved, new Map(), canvas, "center_x", ["pat-block-1"]);
+  const rotated = transformPlacedGlyph(centered, "pat-block-1", { type: "rotate_cw" });
+  const r3 = renderComposedCanvas(canvas, rotated, new Map(), {});
+  const compiled = compileFiletTechnicalPattern(r3.matrix, createDefaultColumnFiletConvention());
+  assert.equal(compiled.gridWidth, 20);
+  assert.equal(compiled.gridHeight, 14);
+  assert.equal(compiled.rows.length, 20);
+
+  // Deep clone immutability check
+  const snap = cloneComposerSnapshot({ canvas, placements: [block], cellOverrides: {} });
+  snap.placements[0].inlineMatrix![0][0] = 0;
+  assert.equal(block.inlineMatrix![0][0], 1, "cloneComposerSnapshot must deep-clone inlineMatrix");
 });

@@ -1147,6 +1147,8 @@ export interface FiletPlacedGlyph {
   /** Escalado discreto entero (>= 1). Nunca interpola ni deforma silenciosamente. */
   scaleX: number;
   scaleY: number;
+  /** Matriz binaria opcional embebida para patrones subidos/digitalizados o motivos movibles. */
+  inlineMatrix?: BinaryMatrix;
 }
 
 export interface FiletMissingCharacter {
@@ -1209,7 +1211,10 @@ export interface ComposerHistoryState {
 export function cloneComposerSnapshot(snapshot: FiletComposerSnapshot): FiletComposerSnapshot {
   return {
     canvas: { ...snapshot.canvas },
-    placements: snapshot.placements.map((p) => ({ ...p })),
+    placements: snapshot.placements.map((p) => ({
+      ...p,
+      ...(p.inlineMatrix ? { inlineMatrix: cloneBinaryMatrix(p.inlineMatrix) } : {}),
+    })),
     cellOverrides: { ...snapshot.cellOverrides },
   };
 }
@@ -1329,9 +1334,11 @@ export function scaleMatrixDiscrete(
  */
 export function resolvePlacedGlyphMatrix(
   placement: FiletPlacedGlyph,
-  glyph: FiletGlyph
+  glyph?: FiletGlyph
 ): BinaryMatrix {
-  let working = cloneBinaryMatrix(glyph.matrix);
+  const source = placement.inlineMatrix ?? glyph?.matrix;
+  if (!source || source.length === 0) return [[0]];
+  let working = cloneBinaryMatrix(source);
   if (placement.scaleX > 1 || placement.scaleY > 1) {
     working = scaleMatrixDiscrete(working, placement.scaleX, placement.scaleY);
   }
@@ -1438,7 +1445,7 @@ export function alignPlacedGlyphs(
 
   const measured = placements.map((p) => {
     const g = glyphById.get(p.glyphId);
-    const mat = g ? resolvePlacedGlyphMatrix(p, g) : [[0 as FiletCell]];
+    const mat = p.inlineMatrix || g ? resolvePlacedGlyphMatrix(p, g) : [[0 as FiletCell]];
     return {
       placement: { ...p },
       w: mat[0]?.length ?? 1,
@@ -1524,7 +1531,7 @@ export function renderComposedCanvas(
 
   for (const placement of placements) {
     const glyph = glyphById.get(placement.glyphId);
-    if (!glyph) continue;
+    if (!glyph && !placement.inlineMatrix) continue;
     const gMat = resolvePlacedGlyphMatrix(placement, glyph);
     const gh = gMat.length;
     const gw = gMat[0]?.length ?? 0;
