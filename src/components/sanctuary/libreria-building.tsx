@@ -29,6 +29,7 @@ import { LivingInteriorRoom, type InteriorStationDefinition } from "@/components
 import { triggerHaptic } from "@/lib/offline-sync";
 import { SmartCaptureWidget } from "@/components/sanctuary/smart-capture-widget";
 import { SkillResourceHubPanel } from "@/components/sanctuary/skill-resource-hub-panel";
+import { ReadingBooksCloudPanel } from "@/components/sanctuary/reading-books-cloud-panel";
 import { projectLibreriaProgression } from "@/lib/sanctuary/visual-village-progression";
 import { VillageProgressionPanel } from "@/components/sanctuary/village-progression-panel";
 import { ResidentAssistantWidget } from "@/components/sanctuary/resident-assistant-widget";
@@ -688,6 +689,7 @@ export function LibreriaBuilding({
          ======================================================================= */}
       {activeTab === "catalogo" && (
         <div className="space-y-4">
+          <ReadingBooksCloudPanel onCloudMutated={onRefreshState} />
           <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Buscador & Filtros */}
             <div className="flex flex-wrap items-center gap-2 flex-1">

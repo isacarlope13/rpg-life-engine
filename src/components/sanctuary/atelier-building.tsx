@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   Scissors,
   Play,
@@ -15,7 +15,17 @@ import {
   Image as ImageIcon,
   Sparkles,
   X,
+  Pencil,
+  Copy,
+  Archive,
+  RotateCcw,
 } from "lucide-react";
+import { safeLocalStorage } from "@/lib/storage-safe";
+import {
+  createBrowserDomainController,
+  type DomainSyncedEntity,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 import type {
   KnittingProject,
   KnittingProjectStatus,
@@ -160,6 +170,69 @@ export function AtelierBuilding({
   const [newProjectTargetRows, setNewProjectTargetRows] = useState(60);
   const [newProjectYarn, setNewProjectYarn] = useState("");
 
+  // Ciclo de vida completo de proyectos (Sync Core: editar, duplicar, archivar, papelera, restaurar, purgar)
+  const knittingCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const [syncedActiveProjects, setSyncedActiveProjects] = useState<DomainSyncedEntity[]>([]);
+  const [syncedTrashProjects, setSyncedTrashProjects] = useState<DomainSyncedEntity[]>([]);
+  const [purgedProjectIds, setPurgedProjectIds] = useState<Record<string, true>>({});
+  const [showProjectTrash, setShowProjectTrash] = useState(false);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [editProjectName, setEditProjectName] = useState("");
+  const [editProjectTech, setEditProjectTech] = useState<
+    "Crochet" | "Dos Agujas" | "Amigurumi" | "Telar"
+  >("Crochet");
+  const [editProjectTargetRows, setEditProjectTargetRows] = useState(60);
+  const [editProjectYarn, setEditProjectYarn] = useState("");
+  const [busyProjectId, setBusyProjectId] = useState<string | null>(null);
+  const [purgeConfirmClientId, setPurgeConfirmClientId] = useState<string | null>(null);
+  const [purgeConfirmText, setPurgeConfirmText] = useState("");
+
+  const refreshKnittingSyncLists = useCallback((ctrl: UniversalDomainSyncController | null) => {
+    if (!ctrl) return;
+    setSyncedActiveProjects(ctrl.listActive());
+    setSyncedTrashProjects(ctrl.listTrash());
+  }, []);
+
+  useEffect(() => {
+    if (!sessionOwner || sessionOwner === "anonymous") return;
+    let cancelled = false;
+    let onOnline: (() => void) | null = null;
+    (async () => {
+      try {
+        const ctrl = await createBrowserDomainController(
+          sessionOwner,
+          "knitting_projects",
+          safeLocalStorage
+        );
+        if (cancelled) return;
+        knittingCtrlRef.current = ctrl;
+        ctrl.hydrateLocalCache();
+        refreshKnittingSyncLists(ctrl);
+        if (typeof navigator === "undefined" || navigator.onLine) {
+          await ctrl.flush().catch(() => {});
+          await ctrl.pullFromCloud().catch(() => {});
+          if (!cancelled) refreshKnittingSyncLists(ctrl);
+        }
+        onOnline = () => {
+          void ctrl
+            .flush()
+            .then(() => ctrl.pullFromCloud())
+            .then(() => {
+              if (!cancelled) refreshKnittingSyncLists(ctrl);
+            })
+            .catch(() => {});
+        };
+        window.addEventListener("online", onOnline);
+      } catch {
+        // Fallback silencioso a props si storage no está disponible
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (onOnline) window.removeEventListener("online", onOnline);
+    };
+  }, [sessionOwner, refreshKnittingSyncLists]);
+
   // Patrones persistidos por usuario y proyecto
   const [patternsByProject, setPatternsByProject] = useState<Record<string, AtelierProjectPattern>>(
     {}
@@ -188,17 +261,55 @@ export function AtelierBuilding({
     submissionError,
   } = useUniversalSession("knitting", "atelier");
 
+  // Fuente unificada de proyectos activos: excluye bajas lógicas / purgados y refleja ediciones/duplicados offline-first
+  const effectiveProjects = useMemo<KnittingProject[]>(() => {
+    const trashedIds = new Set(syncedTrashProjects.map((t) => t.clientId));
+    const byId = new Map<string, KnittingProject>();
+    for (const p of projects) {
+      if (trashedIds.has(p.id) || purgedProjectIds[p.id]) continue;
+      byId.set(p.id, p);
+    }
+    for (const ent of syncedActiveProjects) {
+      if (trashedIds.has(ent.clientId) || purgedProjectIds[ent.clientId]) continue;
+      const prev = byId.get(ent.clientId);
+      const pl = ent.payload as Record<string, unknown>;
+      const rawStatus = String(pl.status ?? prev?.status ?? "in_progress");
+      const safeStatus: KnittingProjectStatus =
+        rawStatus === "completed" || rawStatus === "paused" || rawStatus === "archived"
+          ? rawStatus
+          : "in_progress";
+      const snap = (pl.linkedPatternSnapshot ??
+        pl.linked_pattern_snapshot ??
+        prev?.linked_filet_pattern) as LinkedFiletPatternSnapshot | undefined;
+      byId.set(ent.clientId, {
+        id: ent.clientId,
+        name: String(pl.name ?? prev?.name ?? "Proyecto de Tejido"),
+        technique: String(pl.technique ?? prev?.technique ?? "Crochet") as KnittingProject["technique"],
+        total_rows_target: Number(pl.totalRowsTarget ?? pl.total_rows_target ?? prev?.total_rows_target ?? 60),
+        completed_rows: Number(pl.completedRows ?? pl.completed_rows ?? prev?.completed_rows ?? 0),
+        yarn_details: String(pl.yarnDetails ?? pl.yarn_details ?? prev?.yarn_details ?? ""),
+        status: safeStatus,
+        created_at: prev?.created_at ?? ent.updatedAt,
+        ...(snap ? { linked_filet_pattern: snap } : {}),
+      });
+    }
+    return [...byId.values()];
+  }, [projects, syncedActiveProjects, syncedTrashProjects, purgedProjectIds]);
+
   const activeProject = useMemo(
-    () => projects.find((p) => p.id === selectedProjectId) || projects[0],
-    [projects, selectedProjectId]
+    () => effectiveProjects.find((p) => p.id === selectedProjectId) || effectiveProjects[0],
+    [effectiveProjects, selectedProjectId]
   );
 
-  // Mantener selección válida si cambia la lista de proyectos
+  // Mantener selección válida si cambia la lista de proyectos o se elimina el seleccionado
   useEffect(() => {
-    if (!selectedProjectId && projects[0]?.id) {
-      setSelectedProjectId(projects[0].id);
+    if (
+      (!selectedProjectId || !effectiveProjects.some((p) => p.id === selectedProjectId)) &&
+      effectiveProjects[0]?.id
+    ) {
+      setSelectedProjectId(effectiveProjects[0].id);
     }
-  }, [projects, selectedProjectId]);
+  }, [effectiveProjects, selectedProjectId]);
 
   // Cargar patrones del propietario actual
   useEffect(() => {
@@ -232,19 +343,19 @@ export function AtelierBuilding({
     }
   }, [session?.sessionId]);
 
-  const totalCompletedRows = projects.reduce((acc, p) => acc + (p.completed_rows || 0), 0);
+  const totalCompletedRows = effectiveProjects.reduce((acc, p) => acc + (p.completed_rows || 0), 0);
   const knittingSessions = sessions.filter((s) => s.domain === "knitting");
   const currentWorkingRow = (activeProject?.completed_rows || 0) + sessionRows + 1;
 
   const filteredProjects = useMemo(() => {
-    if (statusFilter === "all") return projects;
-    return projects.filter((p) => p.status === statusFilter);
-  }, [projects, statusFilter]);
+    if (statusFilter === "all") return effectiveProjects;
+    return effectiveProjects.filter((p) => p.status === statusFilter);
+  }, [effectiveProjects, statusFilter]);
 
   const progression = projectAtelierProgression({
     level: skillLevel,
     sessionsCount: knittingSessions.length,
-    knittingProjects: projects,
+    knittingProjects: effectiveProjects,
   });
 
   const handleStartSession = () => {
@@ -468,6 +579,222 @@ export function AtelierBuilding({
       });
     } finally {
       setUpdatingStatusId(null);
+    }
+  };
+
+  // --- CICLO DE VIDA COMPLETO DE PROYECTOS (EDITAR, DUPLICAR, SOFT-DELETE, RESTAURAR, PURGAR) ---
+  const ensureKnittingController = async (): Promise<UniversalDomainSyncController | null> => {
+    if (knittingCtrlRef.current) return knittingCtrlRef.current;
+    if (!sessionOwner || sessionOwner === "anonymous") return null;
+    const ctrl = await createBrowserDomainController(
+      sessionOwner,
+      "knitting_projects",
+      safeLocalStorage
+    );
+    ctrl.hydrateLocalCache();
+    knittingCtrlRef.current = ctrl;
+    return ctrl;
+  };
+
+  const ensureProjectTrackedInSync = async (
+    ctrl: UniversalDomainSyncController,
+    proj: KnittingProject
+  ): Promise<string> => {
+    const existing = ctrl.listActive().find((e) => e.clientId === proj.id);
+    if (existing) return existing.clientId;
+    if (typeof navigator === "undefined" || navigator.onLine) {
+      await ctrl.pullFromCloud().catch(() => {});
+      const afterPull = ctrl.listActive().find((e) => e.clientId === proj.id);
+      if (afterPull) return afterPull.clientId;
+    }
+    await ctrl.create(proj.id, {
+      name: proj.name,
+      technique: proj.technique,
+      totalRowsTarget: proj.total_rows_target,
+      completedRows: proj.completed_rows,
+      yarnDetails: proj.yarn_details || "",
+      status: proj.status,
+      linkedPatternSnapshot: proj.linked_filet_pattern ?? null,
+    });
+    return proj.id;
+  };
+
+  const handleStartEditProject = (proj: KnittingProject) => {
+    setEditingProjectId(proj.id);
+    setEditProjectName(proj.name);
+    setEditProjectTech(
+      (["Crochet", "Dos Agujas", "Amigurumi", "Telar"].includes(proj.technique)
+        ? proj.technique
+        : "Crochet") as "Crochet" | "Dos Agujas" | "Amigurumi" | "Telar"
+    );
+    setEditProjectTargetRows(proj.total_rows_target || 60);
+    setEditProjectYarn(proj.yarn_details || "");
+  };
+
+  const handleSaveEditProject = async (e: React.FormEvent, proj: KnittingProject) => {
+    e.preventDefault();
+    if (!editProjectName.trim()) return;
+    setBusyProjectId(proj.id);
+    try {
+      const ctrl = await ensureKnittingController();
+      if (!ctrl) throw new Error("Inicia sesión para editar proyectos.");
+      const cid = await ensureProjectTrackedInSync(ctrl, proj);
+      await ctrl.edit(cid, {
+        name: editProjectName.trim(),
+        technique: editProjectTech,
+        totalRowsTarget: Math.max(1, Number(editProjectTargetRows) || 60),
+        yarnDetails: editProjectYarn.trim(),
+      });
+      refreshKnittingSyncLists(ctrl);
+      setEditingProjectId(null);
+      setNotification({
+        type: "success",
+        message: `✏️ Proyecto "${editProjectName.trim()}" actualizado.`,
+      });
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        await onRefreshState().catch(() => {});
+      }
+    } catch (err) {
+      setNotification({
+        type: "error",
+        message: err instanceof Error ? err.message : "No se pudo editar el proyecto.",
+      });
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const handleDuplicateProject = async (proj: KnittingProject) => {
+    setBusyProjectId(proj.id);
+    try {
+      const ctrl = await ensureKnittingController();
+      if (!ctrl) throw new Error("Inicia sesión para duplicar proyectos.");
+      const newClientId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `knit-copy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const clonedSnapshot = proj.linked_filet_pattern
+        ? JSON.parse(JSON.stringify(proj.linked_filet_pattern))
+        : null;
+      await ctrl.create(newClientId, {
+        name: `${proj.name} (Copia)`,
+        technique: proj.technique,
+        totalRowsTarget: proj.total_rows_target || 60,
+        completedRows: 0,
+        yarnDetails: proj.yarn_details || "",
+        status: "in_progress",
+        linkedPatternId: proj.linked_filet_pattern?.pattern_id ?? null,
+        linkedPatternVersionId: proj.linked_filet_pattern?.version_id ?? null,
+        linkedPatternSnapshot: clonedSnapshot,
+      });
+      refreshKnittingSyncLists(ctrl);
+      setNotification({
+        type: "success",
+        message: `📋 Duplicado independiente creado: "${proj.name} (Copia)". Sin cambios en GP/XP.`,
+      });
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        await onRefreshState().catch(() => {});
+      }
+    } catch (err) {
+      setNotification({
+        type: "error",
+        message: err instanceof Error ? err.message : "No se pudo duplicar el proyecto.",
+      });
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const handleSoftDeleteProject = async (proj: KnittingProject) => {
+    if (isActive && activeProject?.id === proj.id) {
+      setNotification({
+        type: "warning",
+        message:
+          "⏱️ Hay una sesión de tejido activa en este proyecto. Finaliza o detén la sesión antes de enviarlo a la Papelera.",
+      });
+      return;
+    }
+    setBusyProjectId(proj.id);
+    try {
+      const ctrl = await ensureKnittingController();
+      if (!ctrl) throw new Error("Inicia sesión para eliminar proyectos.");
+      const cid = await ensureProjectTrackedInSync(ctrl, proj);
+      await ctrl.softDelete(cid);
+      refreshKnittingSyncLists(ctrl);
+      setNotification({
+        type: "success",
+        message: `🗑️ "${proj.name}" movido a la Papelera de Proyectos. Puedes restaurarlo con su progreso intacto. Tus patrones de biblioteca, recibos y GP/XP no se modificaron.`,
+      });
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        await onRefreshState().catch(() => {});
+      }
+    } catch (err) {
+      setNotification({
+        type: "error",
+        message: err instanceof Error ? err.message : "No se pudo eliminar el proyecto.",
+      });
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const handleRestoreProject = async (item: DomainSyncedEntity) => {
+    setBusyProjectId(item.clientId);
+    try {
+      const ctrl = await ensureKnittingController();
+      if (!ctrl) return;
+      await ctrl.restore(item.clientId);
+      refreshKnittingSyncLists(ctrl);
+      const title = String(item.payload.name ?? "Proyecto");
+      setNotification({
+        type: "success",
+        message: `♻️ "${title}" restaurado en la estantería con su progreso y patrón intactos.`,
+      });
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        await onRefreshState().catch(() => {});
+      }
+    } catch (err) {
+      setNotification({
+        type: "error",
+        message: err instanceof Error ? err.message : "No se pudo restaurar el proyecto.",
+      });
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const handlePurgeProject = async (item: DomainSyncedEntity) => {
+    if (purgeConfirmText.trim().toUpperCase() !== "PURGAR") {
+      setNotification({
+        type: "warning",
+        message: 'Escribe "PURGAR" para confirmar la eliminación definitiva.',
+      });
+      return;
+    }
+    setBusyProjectId(item.clientId);
+    try {
+      const ctrl = await ensureKnittingController();
+      if (!ctrl) return;
+      await ctrl.purge(item.clientId);
+      setPurgedProjectIds((prev) => ({ ...prev, [item.clientId]: true }));
+      refreshKnittingSyncLists(ctrl);
+      setPurgeConfirmClientId(null);
+      setPurgeConfirmText("");
+      const title = String(item.payload.name ?? "Proyecto");
+      setNotification({
+        type: "success",
+        message: `🔥 "${title}" purgado definitivamente. Los recibos históricos (GP/XP) y patrones de biblioteca se mantienen intactos.`,
+      });
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        await onRefreshState().catch(() => {});
+      }
+    } catch (err) {
+      setNotification({
+        type: "error",
+        message: err instanceof Error ? err.message : "No se pudo purgar el proyecto.",
+      });
+    } finally {
+      setBusyProjectId(null);
     }
   };
 
@@ -1156,25 +1483,153 @@ export function AtelierBuilding({
                 Estantería de Proyectos Textiles
               </h4>
               <p className="text-[11px] text-[#795548]">
-                Pausa o retoma cualquier prenda a tu ritmo, sin penalizaciones.
+                Edita, duplica, archiva, envía a papelera o retoma cualquier prenda a tu ritmo, sin penalizaciones.
               </p>
             </div>
-            <CozyButton
-              variant="forest"
-              size="sm"
-              onClick={() => setIsCreatingProject(!isCreatingProject)}
-              className="flex items-center gap-1.5"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{isCreatingProject ? "Cerrar" : "Nuevo Proyecto"}</span>
-            </CozyButton>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="atelier-project-trash-toggle"
+                onClick={() => setShowProjectTrash((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-2xl border-2 px-3 py-1.5 text-[11px] font-black cursor-pointer transition-colors ${
+                  showProjectTrash
+                    ? "border-[#3A2E2B] bg-[#3A2E2B] text-[#FFFDF8]"
+                    : "border-[#3A2E2B]/40 bg-[#FFFDF8] text-[#3A2E2B] hover:bg-[#F4EEDC]"
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Papelera ({syncedTrashProjects.length})</span>
+              </button>
+              <CozyButton
+                variant="forest"
+                size="sm"
+                onClick={() => setIsCreatingProject(!isCreatingProject)}
+                className="flex items-center gap-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{isCreatingProject ? "Cerrar" : "Nuevo Proyecto"}</span>
+              </CozyButton>
+            </div>
           </div>
+
+          {showProjectTrash && (
+            <div
+              data-testid="atelier-project-trash-panel"
+              className="rounded-3xl border-3 border-[#3A2E2B] bg-[#FAF4E8] p-4 shadow-[0_4px_0_#3A2E2B] space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h5 className="text-xs font-black uppercase text-[#3A2E2B]">
+                    🗑️ Papelera de Proyectos ({syncedTrashProjects.length})
+                  </h5>
+                  <p className="text-[10px] text-[#795548]">
+                    Los proyectos en papelera conservan su progreso y patrón Filet. Restaurar los devuelve a la estantería; purgarlos definitivamente es irreversible pero nunca borra patrones de biblioteca ni altera GP/XP/recibos históricos.
+                  </p>
+                </div>
+              </div>
+              {syncedTrashProjects.length === 0 ? (
+                <p className="text-[11px] font-bold text-[#795548]">
+                  La papelera de proyectos está vacía.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {syncedTrashProjects.map((item) => {
+                    const pl = item.payload as Record<string, unknown>;
+                    const title = String(pl.name ?? item.clientId);
+                    const completedRows = Number(pl.completedRows ?? pl.completed_rows ?? 0);
+                    const totalRows = Number(pl.totalRowsTarget ?? pl.total_rows_target ?? 60);
+                    const isPurgingThis = purgeConfirmClientId === item.clientId;
+                    return (
+                      <div
+                        key={item.clientId}
+                        data-testid={`trashed-project-${item.clientId}`}
+                        className="rounded-2xl border-2 border-[#3A2E2B]/30 bg-[#FFFDF8] p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-black text-[#3A2E2B]">{title}</div>
+                            <div className="text-[10px] font-bold text-[#795548]">
+                              {String(pl.technique ?? "Crochet")} • {completedRows}/{totalRows} vueltas • v{item.version}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busyProjectId === item.clientId}
+                              data-testid="restore-project-btn"
+                              onClick={() => void handleRestoreProject(item)}
+                              className="inline-flex items-center gap-1 rounded-xl border-2 border-[#314C3C] bg-[#314C3C]/10 px-2.5 py-1 text-[10px] font-black text-[#314C3C] hover:bg-[#314C3C]/20 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Restaurar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyProjectId === item.clientId}
+                              data-testid="open-purge-project-btn"
+                              onClick={() => {
+                                setPurgeConfirmClientId(isPurgingThis ? null : item.clientId);
+                                setPurgeConfirmText("");
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border-2 border-rose-700/50 bg-rose-50 px-2.5 py-1 text-[10px] font-black text-rose-800 hover:bg-rose-100 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Eliminar definitivamente
+                            </button>
+                          </div>
+                        </div>
+                        {isPurgingThis && (
+                          <div className="rounded-xl border border-rose-300 bg-rose-50/80 p-2.5 space-y-2 text-[10px]">
+                            <p className="font-bold text-rose-900">
+                              Confirmación irreversible: este proyecto desaparecerá permanentemente de la estantería y papelera. Los patrones de tu biblioteca y los recibos históricos (GP/XP) permanecerán intactos. Escribe <strong>PURGAR</strong> para confirmar:
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                data-testid="purge-confirm-input"
+                                value={purgeConfirmText}
+                                onChange={(e) => setPurgeConfirmText(e.target.value)}
+                                placeholder="Escribe PURGAR"
+                                className="rounded-lg border border-rose-400 bg-white px-2.5 py-1 text-[11px] font-bold text-[#3A2E2B] outline-none"
+                              />
+                              <button
+                                type="button"
+                                data-testid="confirm-purge-project-btn"
+                                disabled={
+                                  busyProjectId === item.clientId ||
+                                  purgeConfirmText.trim().toUpperCase() !== "PURGAR"
+                                }
+                                onClick={() => void handlePurgeProject(item)}
+                                className="rounded-lg border-2 border-rose-800 bg-rose-700 px-3 py-1 text-[10px] font-black text-white disabled:opacity-40 cursor-pointer"
+                              >
+                                Confirmar purgado
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPurgeConfirmClientId(null);
+                                  setPurgeConfirmText("");
+                                }}
+                                className="text-[10px] font-bold text-[#795548] underline cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Filtro por los 4 estados */}
           <div className="flex flex-wrap gap-1.5">
             {(
               [
-                { id: "all", label: `Todos (${projects.length})` },
+                { id: "all", label: `Todos (${effectiveProjects.length})` },
                 { id: "in_progress", label: "🧶 En curso" },
                 { id: "paused", label: "☕ Pausados" },
                 { id: "completed", label: "✨ Terminados" },
@@ -1325,7 +1780,7 @@ export function AtelierBuilding({
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#3A2E2B]/15">
                       <select
                         aria-label={`Estado de ${proj.name}`}
-                        disabled={updatingStatusId === proj.id}
+                        disabled={updatingStatusId === proj.id || busyProjectId === proj.id}
                         value={proj.status}
                         onChange={(e) =>
                           handleChangeProjectStatus(proj, e.target.value as KnittingProjectStatus)
@@ -1363,6 +1818,115 @@ export function AtelierBuilding({
                         Tejer ➜
                       </button>
                     </div>
+
+                    {/* Acciones de ciclo de vida: Editar, Duplicar, Archivar, Eliminar (Papelera) */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-[#3A2E2B]/10">
+                      <button
+                        type="button"
+                        data-testid="edit-project-btn"
+                        disabled={busyProjectId === proj.id}
+                        onClick={() =>
+                          editingProjectId === proj.id
+                            ? setEditingProjectId(null)
+                            : handleStartEditProject(proj)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#3A2E2B]/30 bg-[#FFFDF8] px-2 py-1 text-[10px] font-bold text-[#3A2E2B] hover:bg-[#F4EEDC] cursor-pointer"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="duplicate-project-btn"
+                        disabled={busyProjectId === proj.id}
+                        onClick={() => void handleDuplicateProject(proj)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#3A2E2B]/30 bg-[#FFFDF8] px-2 py-1 text-[10px] font-bold text-[#3A2E2B] hover:bg-[#F4EEDC] cursor-pointer"
+                      >
+                        <Copy className="h-3 w-3" />
+                        Duplicar
+                      </button>
+                      {proj.status !== "archived" && (
+                        <button
+                          type="button"
+                          data-testid="archive-project-btn"
+                          disabled={updatingStatusId === proj.id || busyProjectId === proj.id}
+                          onClick={() => void handleChangeProjectStatus(proj, "archived")}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#3A2E2B]/30 bg-[#FFFDF8] px-2 py-1 text-[10px] font-bold text-[#795548] hover:bg-[#F4EEDC] cursor-pointer"
+                        >
+                          <Archive className="h-3 w-3" />
+                          Archivar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="delete-project-btn"
+                        disabled={busyProjectId === proj.id}
+                        onClick={() => void handleSoftDeleteProject(proj)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-700/40 bg-rose-50 px-2 py-1 text-[10px] font-black text-rose-800 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Eliminar
+                      </button>
+                    </div>
+
+                    {editingProjectId === proj.id && (
+                      <form
+                        onSubmit={(e) => void handleSaveEditProject(e, proj)}
+                        data-testid="edit-project-form"
+                        className="rounded-2xl border-2 border-[#3A2E2B]/40 bg-[#FAF4E8] p-3 space-y-2"
+                      >
+                        <input
+                          type="text"
+                          required
+                          value={editProjectName}
+                          onChange={(e) => setEditProjectName(e.target.value)}
+                          placeholder="Nombre del proyecto"
+                          className="w-full rounded-lg border border-[#3A2E2B]/40 bg-white px-2.5 py-1 text-[11px] font-bold text-[#3A2E2B]"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <select
+                            value={editProjectTech}
+                            onChange={(e) => setEditProjectTech(e.target.value as typeof editProjectTech)}
+                            className="rounded-lg border border-[#3A2E2B]/40 bg-white px-2 py-1 text-[10px] font-bold text-[#3A2E2B]"
+                          >
+                            <option value="Crochet">Crochet</option>
+                            <option value="Amigurumi">Amigurumi</option>
+                            <option value="Dos Agujas">Dos Agujas</option>
+                            <option value="Telar">Telar</option>
+                          </select>
+                          <input
+                            type="number"
+                            min={1}
+                            value={editProjectTargetRows}
+                            onChange={(e) => setEditProjectTargetRows(Number(e.target.value))}
+                            className="rounded-lg border border-[#3A2E2B]/40 bg-white px-2 py-1 text-[10px] font-bold text-[#3A2E2B]"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={editProjectYarn}
+                          onChange={(e) => setEditProjectYarn(e.target.value)}
+                          placeholder="Hilado y aguja"
+                          className="w-full rounded-lg border border-[#3A2E2B]/40 bg-white px-2.5 py-1 text-[10px] font-bold text-[#3A2E2B]"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingProjectId(null)}
+                            className="text-[10px] font-bold text-[#795548] underline cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={busyProjectId === proj.id}
+                            className="rounded-lg border border-[#3A2E2B] bg-[#314C3C] px-2.5 py-1 text-[10px] font-black text-white cursor-pointer"
+                          >
+                            Guardar cambios
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 );
               })}

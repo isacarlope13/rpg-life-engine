@@ -28,6 +28,7 @@ import { COZY_VILLAGE_RESIDENTS } from "@/lib/sanctuary/village-tiers";
 import { triggerHaptic } from "@/lib/offline-sync";
 import { SmartCaptureWidget } from "@/components/sanctuary/smart-capture-widget";
 import { SkillResourceHubPanel } from "@/components/sanctuary/skill-resource-hub-panel";
+import { ReadingBooksCloudPanel } from "@/components/sanctuary/reading-books-cloud-panel";
 import { projectBibliotecaProgression } from "@/lib/sanctuary/visual-village-progression";
 import { VillageProgressionPanel } from "@/components/sanctuary/village-progression-panel";
 import { ResidentAssistantWidget } from "@/components/sanctuary/resident-assistant-widget";
@@ -623,6 +624,9 @@ export function BibliotecaBuilding({
               </div>
             ))}
           </div>
+
+          {/* BIBLIOTECA PERSONAL EN NUBE (RELEASE B) */}
+          <ReadingBooksCloudPanel onCloudMutated={onRefreshState} />
 
           {/* BÓVEDA DE RECURSOS, GUÍAS & PAPERS DE ESTUDIO */}
           <div className="pt-4 border-t-2 border-[#D8B48A]/40">

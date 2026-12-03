@@ -72,16 +72,19 @@ export async function POST(request: Request) {
       typeof operationId !== "string" || !uuid.test(operationId) ||
       typeof versionId !== "string" || !versionId || versionId.length > 120 ||
       (!undo && action !== "confirm") ||
-      typeof row !== "number" || !Number.isInteger(row) || row < 1 || row > 200 ||
+      typeof row !== "number" || !Number.isInteger(row) || row < 1 || row > 256 ||
       typeof revision !== "number" || !Number.isInteger(revision) || revision < 0 || revision > 2147483647 ||
       (undo && Object.hasOwn(input, "segments"))) {
     return reply({ error: "Operación guiada inválida" }, 400);
   }
   const { data: project, error } = await session.userClient.from("knitting_projects")
-    .select("linked_pattern_snapshot,linked_pattern_version_id,total_rows_target")
+    .select("*")
     .eq("id", projectId).eq("user_id", session.userId).maybeSingle();
   if (error) return unavailable();
   if (!project) return reply({ error: "Proyecto no encontrado" }, 404);
+  if (project.deleted_at || project.purged_at) {
+    return reply({ error: "Proyecto eliminado o purgado: no admite progreso guiado" }, 409);
+  }
   const validated = validateLinkedFiletPatternSnapshot(project.linked_pattern_snapshot);
   if (!validated.valid || validated.snapshot.version_id !== versionId || project.linked_pattern_version_id !== versionId) {
     return reply({ error: "Versión de patrón incompatible" }, 409);

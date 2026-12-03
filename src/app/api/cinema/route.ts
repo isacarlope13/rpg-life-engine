@@ -1,5 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { requireShortcutUser } from "@/lib/request-auth";
+import {
+  applyUniversalSyncRecords,
+  createSupabaseUniversalStore,
+} from "@/lib/sync/server/universal-sync-server";
 import type { CinemaEntry, CinemaEntryStatus, CinemaMediaKind } from "@/lib/sanctuary/cinema-store";
 
 interface DbCinemaRow {
@@ -47,6 +52,7 @@ export async function GET(req: Request) {
     .from("cinema_entries")
     .select("*")
     .eq("user_id", userId)
+    .is("deleted_at", null)
     .order("updated_at", { ascending: false })
     .limit(100);
 
@@ -90,23 +96,40 @@ export async function POST(req: Request) {
   }
 
   const now = new Date().toISOString();
+  const clientId = `cine-api-${randomUUID()}`;
+  const store = createSupabaseUniversalStore(db);
+  const syncRes = await applyUniversalSyncRecords(store, userId, "cinema_entries", [
+    {
+      clientId,
+      ownerId: userId,
+      domain: "cinema_entries",
+      version: 1,
+      updatedAt: now,
+      payload: {
+        title,
+        kind,
+        status,
+        rating: body.rating ?? null,
+        season: kind === "series" ? body.season ?? 1 : null,
+        episode: kind === "series" ? body.episode ?? 0 : null,
+        favoriteSongOrScene: body.favoriteSongOrScene || null,
+        notes: (body.notes || "").trim(),
+        watchedAt: status === "watched" || status === "favorite" ? body.watchedAt || now : null,
+        isFavorite: status === "favorite",
+      },
+    },
+  ]);
+
+  if (!syncRes.applied.includes(clientId)) {
+    return NextResponse.json({ success: true, synced: false });
+  }
+
   const { data, error } = await db
     .from("cinema_entries")
-    .insert({
-      user_id: userId,
-      title,
-      kind,
-      status,
-      rating: body.rating ?? null,
-      season: kind === "series" ? body.season ?? 1 : null,
-      episode: kind === "series" ? body.episode ?? 0 : null,
-      favorite_song_or_scene: body.favoriteSongOrScene || null,
-      notes: (body.notes || "").trim(),
-      watched_at: status === "watched" || status === "favorite" ? body.watchedAt || now : null,
-      updated_at: now,
-    })
     .select("*")
-    .single();
+    .eq("user_id", userId)
+    .eq("client_id", clientId)
+    .maybeSingle();
 
   if (error || !data) {
     return NextResponse.json({ success: true, synced: false });
@@ -139,24 +162,46 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ success: true, synced: false });
   }
 
-  const now = new Date().toISOString();
-  const updatePayload: Record<string, unknown> = { updated_at: now };
-  if (body.status) {
-    updatePayload.status = body.status;
-    if (body.status === "watched" || body.status === "favorite") {
-      updatePayload.watched_at = now;
-    }
-  }
-  if (typeof body.season === "number") updatePayload.season = body.season;
-  if (typeof body.episode === "number") updatePayload.episode = body.episode;
-
-  const { error } = await db
+  const { data: existing, error: selErr } = await db
     .from("cinema_entries")
-    .update(updatePayload)
+    .select("*")
     .eq("id", body.id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .maybeSingle();
 
-  return NextResponse.json({ success: true, synced: !error });
+  if (selErr || !existing) {
+    return NextResponse.json({ success: true, synced: false });
+  }
+
+  const now = new Date().toISOString();
+  const nextStatus = body.status ?? existing.status;
+  const clientId = String(existing.client_id ?? existing.id);
+  const expectedVersion = Math.max(1, Number(existing.version ?? 1));
+  const store = createSupabaseUniversalStore(db);
+  const syncRes = await applyUniversalSyncRecords(store, userId, "cinema_entries", [
+    {
+      clientId,
+      ownerId: userId,
+      domain: "cinema_entries",
+      expectedVersion,
+      version: expectedVersion + 1,
+      updatedAt: now,
+      payload: {
+        title: existing.title,
+        kind: existing.kind,
+        status: nextStatus,
+        rating: existing.rating ?? null,
+        season: typeof body.season === "number" ? body.season : existing.season ?? null,
+        episode: typeof body.episode === "number" ? body.episode : existing.episode ?? null,
+        favoriteSongOrScene: existing.favorite_song_or_scene ?? null,
+        notes: existing.notes ?? "",
+        watchedAt: nextStatus === "watched" || nextStatus === "favorite" ? existing.watched_at || now : existing.watched_at ?? null,
+        isFavorite: nextStatus === "favorite" || Boolean(existing.is_favorite),
+      },
+    },
+  ]);
+
+  return NextResponse.json({ success: true, synced: syncRes.applied.includes(clientId) });
 }
 
 export async function DELETE(req: Request) {
@@ -174,11 +219,44 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ success: true, synced: false });
   }
 
-  const { error } = await db
+  const { data: existing, error: selErr } = await db
     .from("cinema_entries")
-    .delete()
+    .select("*")
     .eq("id", id)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .maybeSingle();
 
-  return NextResponse.json({ success: true, synced: !error });
+  if (selErr || !existing) {
+    return NextResponse.json({ success: true, synced: false });
+  }
+
+  const now = new Date().toISOString();
+  const clientId = String(existing.client_id ?? existing.id);
+  const expectedVersion = Math.max(1, Number(existing.version ?? 1));
+  const store = createSupabaseUniversalStore(db);
+  const syncRes = await applyUniversalSyncRecords(store, userId, "cinema_entries", [
+    {
+      clientId,
+      ownerId: userId,
+      domain: "cinema_entries",
+      expectedVersion,
+      version: expectedVersion + 1,
+      deletedAt: now,
+      updatedAt: now,
+      payload: {
+        title: existing.title,
+        kind: existing.kind,
+        status: existing.status,
+        rating: existing.rating ?? null,
+        season: existing.season ?? null,
+        episode: existing.episode ?? null,
+        favoriteSongOrScene: existing.favorite_song_or_scene ?? null,
+        notes: existing.notes ?? "",
+        watchedAt: existing.watched_at ?? null,
+        isFavorite: Boolean(existing.is_favorite),
+      },
+    },
+  ]);
+
+  return NextResponse.json({ success: true, synced: syncRes.applied.includes(clientId) });
 }

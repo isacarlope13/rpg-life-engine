@@ -13,6 +13,13 @@ import {
   GymStoreError,
 } from "@/lib/sync/server/gym-sync-server";
 import {
+  applyUniversalSyncRecords,
+  createSupabaseUniversalStore,
+  UniversalStoreError,
+  type ReleaseBDomain,
+  type UniversalSyncRecordInput,
+} from "@/lib/sync/server/universal-sync-server";
+import {
   listLocalSyncedRecords,
   upsertLocalSyncedRecord,
 } from "@/lib/sync/local-sync-memory";
@@ -21,8 +28,51 @@ const ALLOWED_DOMAINS = new Set<SyncEntityDomain>([
   "gym_sets",
   "work_projects",
   "work_tasks",
+  "reading_books",
+  "journal_notes",
+  "calendar_events",
+  "habit_definitions",
+  "habit_completions",
+  "cinema_entries",
+  "wishlist_items",
+  "ink_notebooks",
+  "ink_pages",
+  "rubik_solves",
+  "learning_resources",
+  "knitting_projects",
   "rubik_cubes",
 ]);
+
+const RELEASE_B_BLOCK1_DOMAINS = new Set<ReleaseBDomain>([
+  "work_projects",
+  "work_tasks",
+  "reading_books",
+  "journal_notes",
+  "calendar_events",
+  "habit_definitions",
+  "habit_completions",
+  "cinema_entries",
+  "wishlist_items",
+  "ink_notebooks",
+  "ink_pages",
+  "rubik_solves",
+  "learning_resources",
+  "knitting_projects",
+]);
+
+function isReleaseBBlock1(domain: SyncEntityDomain): domain is ReleaseBDomain {
+  return RELEASE_B_BLOCK1_DOMAINS.has(domain as ReleaseBDomain);
+}
+
+function isValidCursor(key: string | null): boolean {
+  if (!key) return true;
+  const [date, id, extra] = key.split("|");
+  return (
+    extra === undefined &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(date ?? "") &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id ?? "")
+  );
+}
 
 function isValidDomain(val: string): val is SyncEntityDomain {
   return ALLOWED_DOMAINS.has(val as SyncEntityDomain);
@@ -147,12 +197,51 @@ export async function GET(req: Request) {
     }, { headers: { "cache-control": "private, no-store" } });
   }
 
-  const tableName =
-    domain === "work_projects"
-      ? "work_projects"
-      : domain === "work_tasks"
-      ? "work_project_tasks"
-      : "rubik_cubes";
+  if (isReleaseBBlock1(domain)) {
+    const view = url.searchParams.get("view") === "trash" ? "trash" : "active";
+    const key = url.searchParams.get("cursor");
+    if (!isValidCursor(key)) {
+      return NextResponse.json({ success: false, error: "Cursor de sincronización inválido." }, { status: 400 });
+    }
+    try {
+      const store = createSupabaseUniversalStore(db as never);
+      const page = await store.listPage({ ownerId: userId, domain, view, limit: 100, cursor: key });
+      return NextResponse.json({
+        success: true,
+        synced: true,
+        status: "SINCRONIZADO",
+        domain,
+        view,
+        records: page.records.map((r) => ({
+          clientId: r.clientId,
+          ownerId: r.ownerId,
+          domain: r.domain,
+          version: r.version,
+          updatedAt: r.updatedAt,
+          deletedAt: r.deletedAt,
+          payload: r.payload,
+        })),
+        nextCursor: page.nextCursor,
+      }, { headers: { "cache-control": "private, no-store" } });
+    } catch (e) {
+      const code = e instanceof UniversalStoreError ? e.code : undefined;
+      const migrationPending = ["PGRST202", "42P01", "42703", "42883"].includes(code ?? "");
+      return NextResponse.json({
+        success: true,
+        synced: false,
+        migrationPending,
+        status: "PENDIENTE_DE_SINCRONIZAR",
+        domain,
+        records: [],
+        nextCursor: null,
+        notice: migrationPending
+          ? `Migración SQL de "${domain}" pendiente en Supabase.`
+          : `No se pudo leer "${domain}" desde Supabase.`,
+      }, { status: migrationPending ? 200 : 503 });
+    }
+  }
+
+  const tableName = "rubik_cubes";
 
   const { data, error } = await db
     .from(tableName)
@@ -310,89 +399,102 @@ export async function POST(req: Request) {
       throw e;
     }
   }
-  if (domain === "work_projects") {
-    let appliedCount = 0;
-    const conflicts: Array<{ clientId: string; expectedVersion: number; reason: string }> = [];
+  if (isReleaseBBlock1(domain)) {
+    try {
+      const sanitizedForOwner: UniversalSyncRecordInput[] = cleanRecords.map((r) => ({
+        ...(r as UniversalSyncRecordInput),
+        ownerId: userId,
+        domain,
+      }));
+      const preConflicts: Array<{ clientId: string; reason: string }> = [];
+      let recordsToApply = sanitizedForOwner;
 
-    for (const r of cleanRecords) {
-      const cid = r.clientId.slice(0, 120);
-      const expectedVersion = (r as SyncRecordEnvelope & { expectedVersion?: number }).expectedVersion;
-      const baseFields = {
-        name: String(r.payload.name || "Proyecto").slice(0, 180),
-        description: String(r.payload.description || "").slice(0, 800),
-        methodology: ["none", "scrum", "kanban", "lean"].includes(String(r.payload.methodology))
-          ? String(r.payload.methodology)
-          : "kanban",
-        current_stage: String(r.payload.currentStage || "En progreso").slice(0, 80),
-        status: ["active", "completed", "on_hold", "archived"].includes(String(r.payload.status))
-          ? String(r.payload.status)
-          : "active",
-        work_scope: r.payload.workScope === "personal" ? "personal" : "professional",
-        deleted_at: r.deletedAt || null,
-      };
-
-      if (typeof expectedVersion === "number" && expectedVersion >= 1) {
-        const { data: updated, error: updErr } = await db
-          .from("work_projects")
-          .update({ ...baseFields, version: expectedVersion + 1 })
-          .eq("user_id", userId)
-          .eq("client_id", cid)
-          .eq("version", expectedVersion)
-          .select("client_id, version");
-
-        if (updErr) {
-          return NextResponse.json({
-            success: true,
-            synced: false,
-            migrationPending: true,
-            status: "PENDIENTE_DE_SINCRONIZAR",
-            notice: "Migración SQL de work_projects pendiente de aprobación/ejecución en Supabase.",
-          });
-        }
-        if (!updated || updated.length === 0) {
-          conflicts.push({
-            clientId: cid,
-            expectedVersion,
-            reason: "Conflicto CAS: otro dispositivo ya modificó este proyecto.",
-          });
-          continue;
-        }
-        appliedCount += 1;
-      } else {
-        const { error: insErr } = await db.from("work_projects").insert({
-          user_id: userId,
-          client_id: cid,
-          ...baseFields,
-          version: 1,
-        });
-        if (insErr) {
-          if (insErr.code === "23505") {
-            conflicts.push({
-              clientId: cid,
-              expectedVersion: 0,
-              reason: "Conflicto de inserción concurrente (client_id ya existe en nube).",
-            });
-            continue;
+      // Protección en servidor contra borrado de proyectos de tejido con sesión guiada activa reciente
+      if (domain === "knitting_projects") {
+        const deleteTargets = sanitizedForOwner.filter((r) => Boolean(r.deletedAt) && !r.purge);
+        if (deleteTargets.length > 0) {
+          const clientIds = deleteTargets.map((r) => r.clientId);
+          const { data: projRows } = await db
+            .from("knitting_projects")
+            .select("id, client_id")
+            .eq("user_id", userId)
+            .in("client_id", clientIds);
+          const idToClientId = new Map<string, string>();
+          for (const p of (projRows ?? []) as Array<{ id: string; client_id: string }>) {
+            idToClientId.set(String(p.id), String(p.client_id));
           }
-          return NextResponse.json({
-            success: true,
-            synced: false,
-            migrationPending: true,
-            status: "PENDIENTE_DE_SINCRONIZAR",
-            notice: "Migración SQL de work_projects pendiente de aprobación/ejecución en Supabase.",
-          });
+          if (idToClientId.size > 0) {
+            const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+            const { data: activeGuided } = await db
+              .from("filet_guided_progress")
+              .select("project_id, completed_segments, updated_at")
+              .eq("user_id", userId)
+              .in("project_id", [...idToClientId.keys()])
+              .gt("updated_at", cutoffIso);
+            const blockedClientIds = new Set<string>();
+            for (const g of (activeGuided ?? []) as Array<{
+              project_id: string;
+              completed_segments?: unknown[];
+            }>) {
+              if (Array.isArray(g.completed_segments) && g.completed_segments.length > 0) {
+                const cid = idToClientId.get(String(g.project_id));
+                if (cid) blockedClientIds.add(cid);
+              }
+            }
+            if (blockedClientIds.size > 0) {
+              recordsToApply = sanitizedForOwner.filter((r) => {
+                if (Boolean(r.deletedAt) && !r.purge && blockedClientIds.has(r.clientId)) {
+                  preConflicts.push({
+                    clientId: r.clientId,
+                    reason:
+                      "ACTIVE_GUIDED_SESSION: existe una sesión guiada activa en este proyecto; finalízala o páusala antes de eliminarlo.",
+                  });
+                  return false;
+                }
+                return true;
+              });
+            }
+          }
         }
-        appliedCount += 1;
       }
-    }
 
-    return NextResponse.json({
-      success: true,
-      synced: conflicts.length === 0,
-      status: conflicts.length > 0 ? "CONFLICTO_REQUIERE_REVISION" : "SINCRONIZADO",
-      appliedCount,
-      conflicts,
-    });
+      const result =
+        recordsToApply.length > 0
+          ? await applyUniversalSyncRecords(
+              createSupabaseUniversalStore(db as never),
+              userId,
+              domain,
+              recordsToApply
+            )
+          : { applied: [], replayed: [], serverVersions: {}, conflicts: [] };
+      const allConflicts = [...preConflicts, ...result.conflicts];
+      return NextResponse.json({
+        success: true,
+        synced: allConflicts.length === 0,
+        status: allConflicts.length > 0 ? "CONFLICTO_REQUIERE_REVISION" : "SINCRONIZADO",
+        appliedCount: result.applied.length,
+        appliedClientIds: result.applied,
+        replayedClientIds: result.replayed,
+        serverVersions: result.serverVersions,
+        conflicts: allConflicts,
+      });
+    } catch (e) {
+      if (e instanceof UniversalStoreError) {
+        const migrationPending = ["PGRST202", "42P01", "42703", "42883"].includes(e.code ?? "");
+        return NextResponse.json({
+          success: true,
+          synced: false,
+          migrationPending,
+          status: "PENDIENTE_DE_SINCRONIZAR",
+          appliedClientIds: [],
+          conflicts: [],
+          notice: migrationPending
+            ? `Falta aplicar la migración SQL de "${domain}" en Supabase.`
+            : `No se pudo confirmar la escritura de "${domain}" en Supabase.`,
+        }, { status: migrationPending ? 200 : 503 });
+      }
+      throw e;
+    }
   }
 
   if (domain === "rubik_cubes") {

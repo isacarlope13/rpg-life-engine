@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   BookMarked,
   Heart,
@@ -22,6 +22,13 @@ import {
 } from "lucide-react";
 import type { SkillSessionRecord } from "@/types/rpg";
 import { useUniversalSession } from "@/lib/sanctuary/use-universal-session";
+import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
+import { safeLocalStorage } from "@/lib/storage-safe";
+import {
+  createBrowserDomainController,
+  type DomainSyncedEntity,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 import { BuildingInteriorShell } from "@/components/sanctuary/building-interior-shell";
 import { COZY_VILLAGE_RESIDENTS } from "@/lib/sanctuary/village-tiers";
 import { CozyButton } from "@/components/cozy/ui";
@@ -68,6 +75,77 @@ export function JournalingBuilding({
   const [journalText, setJournalText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [cloudNotes, setCloudNotes] = useState<DomainSyncedEntity[]>([]);
+  const [trashNotes, setTrashNotes] = useState<DomainSyncedEntity[]>([]);
+  const ownerId = useSessionIdentity();
+  const journalCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+
+  const refreshCloudNotes = () => {
+    if (!journalCtrlRef.current) return;
+    setCloudNotes(journalCtrlRef.current.listActive());
+    setTrashNotes(journalCtrlRef.current.listTrash());
+  };
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    (async () => {
+      const ctrl = await createBrowserDomainController(ownerId, "journal_notes", safeLocalStorage);
+      if (cancelled) return;
+      journalCtrlRef.current = ctrl;
+      refreshCloudNotes();
+      await ctrl.pullFromCloud();
+      if (!cancelled) refreshCloudNotes();
+    })();
+    const onOnline = () => {
+      void journalCtrlRef.current?.flush().then(refreshCloudNotes);
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ownerId]);
+
+  const handleSaveCloudNote = async () => {
+    if (!journalCtrlRef.current || !journalText.trim()) return;
+    const title = `Reflexión (${mood}) — ${new Date().toISOString().slice(0, 10)}`;
+    if (editingNoteId) {
+      await journalCtrlRef.current.edit(editingNoteId, {
+        title,
+        content: journalText.trim(),
+        category: mood,
+        tags: selectedTags,
+        isPrivate: true,
+      });
+      setEditingNoteId(null);
+    } else {
+      const cid = `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await journalCtrlRef.current.create(cid, {
+        title,
+        content: journalText.trim(),
+        category: mood,
+        tags: selectedTags,
+        entryDate: new Date().toISOString().slice(0, 10),
+        isPrivate: true,
+        archivedAt: null,
+      });
+    }
+    setJournalText("");
+    refreshCloudNotes();
+  };
+
+  const filteredCloudNotes = useMemo(() => {
+    if (!searchQuery.trim()) return cloudNotes;
+    const q = searchQuery.toLowerCase().trim();
+    return cloudNotes.filter((n) => {
+      const t = String(n.payload.title ?? "").toLowerCase();
+      const c = String(n.payload.content ?? "").toLowerCase();
+      const tags = Array.isArray(n.payload.tags) ? n.payload.tags.join(" ").toLowerCase() : "";
+      return t.includes(q) || c.includes(q) || tags.includes(q);
+    });
+  }, [cloudNotes, searchQuery]);
 
   const soraResident = useMemo(
     () => COZY_VILLAGE_RESIDENTS.find((r) => r.id === "sora"),
@@ -349,13 +427,21 @@ export function JournalingBuilding({
                 rows={12}
                 className="w-full flex-1 rounded-2xl border-2 border-[#3A2E2B] bg-[#FFFDF8] p-4 text-xs text-[#3A2E2B] placeholder-[#9E9087] focus:outline-none focus:border-[#B5838D] font-sans leading-relaxed resize-none shadow-inner"
               />
-              <div className="flex items-center justify-between text-[11px] text-[#795548] pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#795548] pt-1">
                 <span>
                   Palabras: {journalText.trim().split(/\s+/).filter(Boolean).length}
                 </span>
-                <span className="italic">
-                  &ldquo;Nombrar lo que sentimos es encontrar la calma.&rdquo; — Sora
-                </span>
+                <div className="flex items-center gap-2">
+                  <CozyButton
+                    type="button"
+                    size="sm"
+                    variant="forest"
+                    disabled={!journalText.trim() || !ownerId}
+                    onClick={() => void handleSaveCloudNote()}
+                  >
+                    {editingNoteId ? "Actualizar nota privada" : "Guardar nota privada"}
+                  </CozyButton>
+                </div>
               </div>
             </div>
           </div>
@@ -453,6 +539,78 @@ export function JournalingBuilding({
               />
             </div>
           </div>
+
+          {filteredCloudNotes.length > 0 && (
+            <div className="space-y-2 pb-3 border-b border-[#3A2E2B]/15" data-testid="journal-cloud-entries">
+              {filteredCloudNotes.map((note) => (
+                <div
+                  key={note.clientId}
+                  data-journal-sync-state={note.syncState}
+                  className="rounded-2xl border-2 border-[#3A2E2B]/30 bg-[#FAF6EE] p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="text-[#3A2E2B]">{String(note.payload.title ?? "Nota")}</strong>
+                    <span className="text-[10px] font-bold text-[#795548]">
+                      v{note.version} · {note.syncState === "SAVED_CLOUD" ? "Guardado en la nube" : note.syncState}
+                      {note.payload.archivedAt ? " · Archivada" : ""}
+                    </span>
+                  </div>
+                  <p className="text-[#5C4B3B] whitespace-pre-wrap">{String(note.payload.content ?? "")}</p>
+                  <div className="flex flex-wrap gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      className="underline font-bold"
+                      onClick={() => {
+                        setEditingNoteId(note.clientId);
+                        setJournalText(String(note.payload.content ?? ""));
+                        setActiveTab("write");
+                      }}
+                    >
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      className="underline font-bold"
+                      onClick={() => {
+                        void journalCtrlRef.current
+                          ?.edit(note.clientId, { archivedAt: note.payload.archivedAt ? null : new Date().toISOString() })
+                          .then(refreshCloudNotes);
+                      }}
+                    >
+                      {note.payload.archivedAt ? "Desarchivar" : "Archivar"}
+                    </button>
+                    <button
+                      type="button"
+                      className="underline font-bold text-rose-700"
+                      onClick={() => {
+                        void journalCtrlRef.current?.softDelete(note.clientId).then(refreshCloudNotes);
+                      }}
+                    >
+                      Eliminar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {trashNotes.length > 0 && (
+            <div className="rounded-xl border border-[#3A2E2B]/20 bg-[#F4EEDC] p-3 text-xs space-y-1">
+              <p className="font-black">Papelera del Diario ({trashNotes.length})</p>
+              {trashNotes.map((n) => (
+                <div key={n.clientId} className="flex items-center justify-between">
+                  <span>{String(n.payload.title ?? n.clientId)}</span>
+                  <button
+                    type="button"
+                    className="underline font-bold text-[#1B5E20]"
+                    onClick={() => void journalCtrlRef.current?.restore(n.clientId).then(refreshCloudNotes)}
+                  >
+                    Restaurar
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
           {filteredSessions.length === 0 ? (
             <div className="py-8 text-center space-y-2">

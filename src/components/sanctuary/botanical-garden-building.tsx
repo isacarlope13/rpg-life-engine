@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Flower2,
   Sprout,
@@ -16,7 +16,16 @@ import {
   CheckCircle2,
   Sun,
   ShieldCheck,
+  Calendar,
 } from "lucide-react";
+import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
+import { safeLocalStorage } from "@/lib/storage-safe";
+import {
+  createBrowserDomainController,
+  type DomainSyncedEntity,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
+import { computeHabitStreak } from "@/lib/sync/adapters/habit-streak";
 import type { Quest, SkillSessionRecord } from "@/types/rpg";
 import { useUniversalSession } from "@/lib/sanctuary/use-universal-session";
 import { CozyButton, CozyNotification } from "@/components/cozy/ui";
@@ -138,7 +147,191 @@ export function BotanicalGardenBuilding({
   // Estado del cantero de plantas
   const [plants, setPlants] = useState<PlantSpecimen[]>(DEFAULT_PLANTS);
   const [fieldNotes, setFieldNotes] = useState<FieldNote[]>(INITIAL_FIELD_NOTES);
-  const [activeTab, setActiveTab] = useState<"garden" | "session" | "resources" | "notes">("garden");
+  const [activeTab, setActiveTab] = useState<"garden" | "calendar" | "session" | "resources" | "notes">("garden");
+
+  // Controladores sincronizados (habit_definitions, habit_completions, calendar_events) — sin alterar GP ni XP
+  const ownerId = useSessionIdentity();
+  const habitDefCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const habitCompCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const calCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const [cloudHabits, setCloudHabits] = useState<DomainSyncedEntity[]>([]);
+  const [cloudCompletions, setCloudCompletions] = useState<DomainSyncedEntity[]>([]);
+  const [cloudEvents, setCloudEvents] = useState<DomainSyncedEntity[]>([]);
+  const [gardenSyncState, setGardenSyncState] = useState<string>("LOCAL");
+
+  // Formularios de hábitos y calendario (America/Bogota)
+  const [newHabitName, setNewHabitName] = useState("");
+  const [editingHabitId, setEditingHabitId] = useState<string | null>(null);
+  const [editingHabitName, setEditingHabitName] = useState("");
+  const [newEventTitle, setNewEventTitle] = useState("");
+  const [newEventDate, setNewEventDate] = useState(() =>
+    new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(new Date())
+  );
+  const [newEventAllDay, setNewEventAllDay] = useState(true);
+  const [newEventRecurrence, setNewEventRecurrence] = useState("");
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [editingEventTitle, setEditingEventTitle] = useState("");
+
+  const todayBogotaIso = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(new Date());
+
+  const refreshSyncedGarden = () => {
+    if (habitDefCtrlRef.current) setCloudHabits(habitDefCtrlRef.current.listActive());
+    if (habitCompCtrlRef.current) setCloudCompletions(habitCompCtrlRef.current.listActive());
+    if (calCtrlRef.current) setCloudEvents(calCtrlRef.current.listActive());
+  };
+
+  useEffect(() => {
+    if (!ownerId) return;
+    let cancelled = false;
+    (async () => {
+      const [hDef, hComp, cal] = await Promise.all([
+        createBrowserDomainController(ownerId, "habit_definitions", safeLocalStorage),
+        createBrowserDomainController(ownerId, "habit_completions", safeLocalStorage),
+        createBrowserDomainController(ownerId, "calendar_events", safeLocalStorage),
+      ]);
+      if (cancelled) return;
+      habitDefCtrlRef.current = hDef;
+      habitCompCtrlRef.current = hComp;
+      calCtrlRef.current = cal;
+      await Promise.all([hDef.pullFromCloud(), hComp.pullFromCloud(), cal.pullFromCloud()]);
+      if (cancelled) return;
+      refreshSyncedGarden();
+      setGardenSyncState("SAVED_CLOUD");
+    })();
+    const onOnline = () => {
+      void Promise.all([
+        habitDefCtrlRef.current?.flush(),
+        habitCompCtrlRef.current?.flush(),
+        calCtrlRef.current?.flush(),
+      ]).then(async () => {
+        await Promise.all([
+          habitDefCtrlRef.current?.pullFromCloud(),
+          habitCompCtrlRef.current?.pullFromCloud(),
+          calCtrlRef.current?.pullFromCloud(),
+        ]);
+        refreshSyncedGarden();
+        setGardenSyncState("SAVED_CLOUD");
+      });
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
+  }, [ownerId]);
+
+  const handleCreateHabit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newHabitName.trim();
+    if (!trimmed || !habitDefCtrlRef.current) return;
+    const id = `habit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const res = await habitDefCtrlRef.current.create(id, {
+      name: trimmed,
+      frequency: "daily",
+      targetDaysPerWeek: 7,
+      timezone: "America/Bogota",
+      archivedAt: null,
+    });
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+    setNewHabitName("");
+    setFeedbackMsg(`Hábito "${trimmed}" guardado en la nube.`);
+  };
+
+  const handleSaveEditHabit = async (env: DomainSyncedEntity) => {
+    const trimmed = editingHabitName.trim();
+    if (!trimmed || !habitDefCtrlRef.current) return;
+    const res = await habitDefCtrlRef.current.edit(env.clientId, {
+      ...(env.payload as Record<string, unknown>),
+      name: trimmed,
+    });
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+    setEditingHabitId(null);
+    setEditingHabitName("");
+  };
+
+  const handleDeleteHabit = async (id: string) => {
+    if (!habitDefCtrlRef.current) return;
+    const res = await habitDefCtrlRef.current.softDelete(id);
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+    setFeedbackMsg("Hábito movido a la Papelera Global.");
+  };
+
+  const handleToggleHabitToday = async (habitId: string) => {
+    if (!habitCompCtrlRef.current) return;
+    const compId = `${habitId}__${todayBogotaIso}`;
+    const existing = habitCompCtrlRef.current.listActive().find((c) => c.clientId === compId);
+    const nextCompleted = existing ? !Boolean((existing.payload as Record<string, unknown>).completed) : true;
+    const payload = {
+      habitId,
+      occurrenceDate: todayBogotaIso,
+      completed: nextCompleted,
+      notes: "",
+    };
+    const res = existing
+      ? await habitCompCtrlRef.current.edit(compId, payload)
+      : await habitCompCtrlRef.current.create(compId, payload);
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+  };
+
+  const handleCreateCalendarEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newEventTitle.trim();
+    if (!trimmed || !calCtrlRef.current) return;
+    const id = `cal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const startAt = newEventAllDay ? `${newEventDate}T00:00:00-05:00` : `${newEventDate}T09:00:00-05:00`;
+    const endAt = newEventAllDay ? `${newEventDate}T23:59:00-05:00` : `${newEventDate}T10:00:00-05:00`;
+    const res = await calCtrlRef.current.create(id, {
+      title: trimmed,
+      description: "",
+      startAt,
+      endAt,
+      allDay: newEventAllDay,
+      timezone: "America/Bogota",
+      recurrenceRule: newEventRecurrence.trim() || null,
+      recurrenceExceptions: [],
+      status: "confirmed",
+    });
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+    setNewEventTitle("");
+    setNewEventRecurrence("");
+    setFeedbackMsg(`Evento "${trimmed}" agendado (America/Bogota).`);
+  };
+
+  const handleSaveEditEvent = async (env: DomainSyncedEntity) => {
+    const trimmed = editingEventTitle.trim();
+    if (!trimmed || !calCtrlRef.current) return;
+    const res = await calCtrlRef.current.edit(env.clientId, {
+      ...(env.payload as Record<string, unknown>),
+      title: trimmed,
+    });
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+    setEditingEventId(null);
+    setEditingEventTitle("");
+  };
+
+  const handleCancelEvent = async (env: DomainSyncedEntity) => {
+    if (!calCtrlRef.current) return;
+    const res = await calCtrlRef.current.edit(env.clientId, {
+      ...(env.payload as Record<string, unknown>),
+      status: "cancelled",
+    });
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+  };
+
+  const handleDeleteEvent = async (id: string) => {
+    if (!calCtrlRef.current) return;
+    const res = await calCtrlRef.current.softDelete(id);
+    setGardenSyncState(res.syncState);
+    refreshSyncedGarden();
+    setFeedbackMsg("Evento movido a la Papelera Global.");
+  };
 
   // Formulario de nuevo esqueje / nota de campo
   const [isAddingNote, setIsAddingNote] = useState(false);
@@ -281,7 +474,8 @@ export function BotanicalGardenBuilding({
       }}
       activeTab={activeTab}
       tabs={[
-        { id: "garden", label: "Cantero de Plantas", icon: <Sprout className="h-4 w-4" />, badge: plants.length },
+        { id: "garden", label: "Cantero de Plantas", icon: <Sprout className="h-4 w-4" />, badge: plants.length + cloudHabits.length },
+        { id: "calendar", label: "Calendario & Agenda", icon: <Calendar className="h-4 w-4" />, badge: cloudEvents.length },
         { id: "session", label: "Sesión & Cuidados", icon: <Clock className="h-4 w-4" /> },
         { id: "resources", label: "Recursos Botánicos", icon: <BookOpen className="h-4 w-4" /> },
         { id: "notes", label: "Historial & Campo", icon: <Flower2 className="h-4 w-4" />, badge: gardeningSessions.length + fieldNotes.length },
@@ -354,6 +548,113 @@ export function BotanicalGardenBuilding({
             ))}
           </div>
 
+          {/* HÁBITOS SINCRONIZADOS (habit_definitions + habit_completions, America/Bogota, sin alterar GP/XP) */}
+          <div
+            className="rounded-3xl border-3 border-[#38523F] bg-[#FFFBF2] p-5 shadow-md space-y-3"
+            data-garden-sync-state={gardenSyncState}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-black text-[#1F2C23] flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 text-[#4E6E58]" />
+                Hábitos Diarios Sincronizados ({cloudHabits.length})
+              </h4>
+              <span className="text-[10px] font-bold text-[#4E6E58]">Zona: America/Bogota ({todayBogotaIso})</span>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateHabit(e)} className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                aria-label="Nombre del nuevo hábito"
+                value={newHabitName}
+                onChange={(e) => setNewHabitName(e.target.value)}
+                placeholder="Ej. Leer 20 minutos, hidratación matinal..."
+                className="flex-1 min-w-[200px] rounded-xl border-2 border-[#5C4033]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              />
+              <CozyButton type="submit" variant="forest" size="sm" icon={<Plus className="h-3.5 w-3.5" />}>
+                Crear hábito
+              </CozyButton>
+            </form>
+
+            {cloudHabits.length > 0 && (
+              <div className="space-y-2">
+                {cloudHabits.map((h) => {
+                  const hp = h.payload as Record<string, unknown>;
+                  const name = String(hp.name ?? "Hábito");
+                  const completedDates = cloudCompletions
+                    .filter((c) => {
+                      const cp = c.payload as Record<string, unknown>;
+                      return String(cp.habitId ?? "") === h.clientId && Boolean(cp.completed);
+                    })
+                    .map((c) => String((c.payload as Record<string, unknown>).occurrenceDate ?? ""));
+                  const streak = computeHabitStreak(completedDates, todayBogotaIso);
+                  const doneToday = completedDates.includes(todayBogotaIso);
+                  return (
+                    <div
+                      key={h.clientId}
+                      className="rounded-2xl border-2 border-[#38523F]/30 bg-white p-3 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="space-y-0.5">
+                        {editingHabitId === h.clientId ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              aria-label="Editar nombre del hábito"
+                              value={editingHabitName}
+                              onChange={(e) => setEditingHabitName(e.target.value)}
+                              className="rounded border border-[#5C4033]/40 px-2 py-0.5 text-xs font-bold"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveEditHabit(h)}
+                              className="rounded bg-[#314C3C] px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                            >
+                              Guardar
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="text-xs font-black text-[#1F2C23]">{name}</p>
+                        )}
+                        <p className="text-[10px] font-bold text-[#4E6E58]">
+                          Racha actual: {streak.currentStreak} día(s) · Mejor: {streak.longestStreak} · Total: {streak.uniqueDays}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleHabitToday(h.clientId)}
+                          className={`rounded-xl border-2 px-2.5 py-1 font-black cursor-pointer ${
+                            doneToday
+                              ? "border-[#4E6E58] bg-[#E8EFE9] text-[#314C3C]"
+                              : "border-[#38523F] bg-[#4E6E58] text-white"
+                          }`}
+                        >
+                          {doneToday ? "Completado hoy ✓" : "Marcar hoy"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingHabitId(h.clientId);
+                            setEditingHabitName(name);
+                          }}
+                          className="underline text-[#314C3C] cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteHabit(h.clientId)}
+                          className="underline text-rose-700 cursor-pointer"
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* CONSEJO DE BARNABY EL TEJÓN */}
           <div className="rounded-2xl border-2 border-[#38523F] bg-[#E8EFE9] p-4 flex items-center gap-3">
             <span className="text-3xl">🦡</span>
@@ -363,6 +664,139 @@ export function BotanicalGardenBuilding({
                 &ldquo;Las raíces más fuertes se forjan con pequeñas gotas diarias, no con tempestades repentinas. Riega con calma.&rdquo;
               </p>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* PESTAÑA CALENDARIO: EVENTOS SINCRONIZADOS (America/Bogota) */}
+      {activeTab === "calendar" && (
+        <div className="space-y-4" data-calendar-sync-state={gardenSyncState}>
+          <form
+            onSubmit={(e) => void handleCreateCalendarEvent(e)}
+            className="rounded-3xl border-3 border-[#38523F] bg-[#FFFBF2] p-5 shadow-md space-y-3"
+          >
+            <h3 className="text-sm font-black uppercase text-[#1F2C23] flex items-center gap-1.5">
+              <Calendar className="h-4 w-4 text-[#4E6E58]" />
+              Agenda & Calendario (America/Bogota)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="text"
+                aria-label="Título del evento"
+                value={newEventTitle}
+                onChange={(e) => setNewEventTitle(e.target.value)}
+                placeholder="Ej. Cita médica, sesión de enfoque..."
+                className="rounded-xl border-2 border-[#5C4033]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              />
+              <input
+                type="date"
+                aria-label="Fecha del evento"
+                value={newEventDate}
+                onChange={(e) => setNewEventDate(e.target.value)}
+                className="rounded-xl border-2 border-[#5C4033]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              />
+              <input
+                type="text"
+                aria-label="Regla de recurrencia"
+                value={newEventRecurrence}
+                onChange={(e) => setNewEventRecurrence(e.target.value)}
+                placeholder="Recurrencia opcional (ej. FREQ=WEEKLY)"
+                className="rounded-xl border-2 border-[#5C4033]/40 bg-white px-3 py-1.5 text-xs font-bold text-[#3A2E2B]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#3A2E2B] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newEventAllDay}
+                  onChange={(e) => setNewEventAllDay(e.target.checked)}
+                />
+                Todo el día (America/Bogota)
+              </label>
+              <CozyButton type="submit" variant="forest" size="sm" icon={<Plus className="h-3.5 w-3.5" />}>
+                Agendar evento
+              </CozyButton>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {cloudEvents.length === 0 ? (
+              <p className="text-xs italic text-[#7A6B62] rounded-2xl border border-[#5C4033]/20 bg-[#FFFBF2] p-4">
+                No hay eventos agendados aún. Crea un evento arriba para sincronizarlo en tus dispositivos.
+              </p>
+            ) : (
+              cloudEvents.map((ev) => {
+                const ep = ev.payload as Record<string, unknown>;
+                const title = String(ep.title ?? "Evento");
+                const startAt = String(ep.startAt ?? "");
+                const status = String(ep.status ?? "confirmed");
+                const allDay = Boolean(ep.allDay);
+                const rrule = ep.recurrenceRule ? String(ep.recurrenceRule) : null;
+                return (
+                  <div
+                    key={ev.clientId}
+                    className="rounded-2xl border-2 border-[#38523F]/30 bg-white p-3 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="space-y-0.5">
+                      {editingEventId === ev.clientId ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            aria-label="Editar título del evento"
+                            value={editingEventTitle}
+                            onChange={(e) => setEditingEventTitle(e.target.value)}
+                            className="rounded border border-[#5C4033]/40 px-2 py-0.5 text-xs font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveEditEvent(ev)}
+                            className="rounded bg-[#314C3C] px-2 py-0.5 text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            Guardar
+                          </button>
+                        </div>
+                      ) : (
+                        <p className={`text-xs font-black ${status === "cancelled" ? "line-through text-rose-700" : "text-[#1F2C23]"}`}>
+                          {title} {status === "cancelled" ? "(Cancelado)" : ""}
+                        </p>
+                      )}
+                      <p className="text-[10px] font-bold text-[#4E6E58]">
+                        {startAt.slice(0, 10)} · {allDay ? "Todo el día" : startAt.slice(11, 16)} · America/Bogota
+                        {rrule ? ` · ${rrule}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingEventId(ev.clientId);
+                          setEditingEventTitle(title);
+                        }}
+                        className="underline text-[#314C3C] cursor-pointer"
+                      >
+                        Editar
+                      </button>
+                      {status !== "cancelled" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelEvent(ev)}
+                          className="underline text-amber-700 cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteEvent(ev.clientId)}
+                        className="underline text-rose-700 cursor-pointer"
+                      >
+                        Eliminar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}

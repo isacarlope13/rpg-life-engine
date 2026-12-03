@@ -27,6 +27,7 @@ import { LivingInteriorRoom, type InteriorStationDefinition } from "@/components
 import { triggerHaptic } from "@/lib/offline-sync";
 import { SmartCaptureWidget } from "@/components/sanctuary/smart-capture-widget";
 import { SkillResourceHubPanel } from "@/components/sanctuary/skill-resource-hub-panel";
+import { WorkProjectsCloudPanel } from "@/components/sanctuary/work-projects-cloud-panel";
 import { projectOficinaProgression } from "@/lib/sanctuary/visual-village-progression";
 import { VillageProgressionPanel } from "@/components/sanctuary/village-progression-panel";
 import { ResidentAssistantWidget } from "@/components/sanctuary/resident-assistant-widget";
@@ -560,6 +561,11 @@ export function OfficeBuilding({
               )}
             </div>
           ))}
+
+          {/* PROYECTOS Y TAREAS EN NUBE (RELEASE B) */}
+          <div className="sm:col-span-3">
+            <WorkProjectsCloudPanel />
+          </div>
 
           {/* BÓVEDA DE RECURSOS, ESPECIFICACIONES & REPOSITORIOS */}
           <div className="sm:col-span-3 pt-4 border-t-2 border-[#D8B48A]/40">

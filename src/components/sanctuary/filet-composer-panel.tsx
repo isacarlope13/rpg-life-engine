@@ -8,6 +8,11 @@ import {
   AlignHorizontalDistributeCenter,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Copy,
   FlipHorizontal2,
   FlipVertical2,
   GitBranch,
@@ -34,6 +39,7 @@ import {
   FILET_MIN_DIM,
   alignPlacedGlyphs,
   appendPatternVersion,
+  cloneBinaryMatrix,
   cloneComposerSnapshot,
   compileFiletTechnicalPattern,
   composePhraseOnCanvas,
@@ -133,9 +139,13 @@ export function FiletComposerPanel({
   const [missingChars, setMissingChars] = useState<FiletMissingCharacter[]>([]);
   const [explicitSubstitutions, setExplicitSubstitutions] = useState<Record<string, string>>({});
 
-  // Modo de interacción: arrastrar glifos o pintar celdas
+  // Modo de interacción: arrastrar glifos/patrones o pintar celdas
   const [mode, setMode] = useState<"glyph" | "paint">("glyph");
   const [paintValue, setPaintValue] = useState<"toggle" | 1 | 0>("toggle");
+  const [moveStep, setMoveStep] = useState<1 | 5>(1);
+  const [insertPatternId, setInsertPatternId] = useState<string>(
+    () => workspace.patterns[0]?.id || ""
+  );
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [focusedCell, setFocusedCell] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
   const [zoomPct, setZoomPct] = useState<number>(55);
@@ -177,42 +187,81 @@ export function FiletComposerPanel({
     null
   );
 
-  // Recibir patrón directo enviado desde el Digitalizador Histórico (sin tener que crear una letra)
+  // Insertar cualquier patrón subido/digitalizado/guardado como bloque movible en la cuadrícula (nunca inmóvil)
+  const insertMovablePatternOnCanvas = useCallback(
+    (params: { title: string; matrix: BinaryMatrix; replaceExisting?: boolean }) => {
+      if (!params.matrix || params.matrix.length === 0) return;
+      const rows = Math.min(FILET_MAX_PATTERN_DIM, Math.max(FILET_MIN_DIM, params.matrix.length));
+      const cols = Math.min(
+        FILET_MAX_PATTERN_DIM,
+        Math.max(FILET_MIN_DIM, params.matrix[0]?.length || 1)
+      );
+      const safeMatrix: BinaryMatrix = cloneBinaryMatrix(
+        params.matrix.slice(0, rows).map((r) => r.slice(0, cols))
+      );
+      const instanceId = `pat-blk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      setHistory((prev) => {
+        const cur = prev.present;
+        const desiredW = params.replaceExisting
+          ? Math.min(FILET_MAX_PATTERN_DIM, Math.max(cols + 8, cur.canvas.width))
+          : Math.min(FILET_MAX_PATTERN_DIM, Math.max(cur.canvas.width, cols + 8));
+        const desiredH = params.replaceExisting
+          ? Math.min(FILET_MAX_PATTERN_DIM, Math.max(rows + 8, cur.canvas.height))
+          : Math.min(FILET_MAX_PATTERN_DIM, Math.max(cur.canvas.height, rows + 8));
+        const startX = Math.max(0, Math.floor((desiredW - cols) / 2));
+        const startY = Math.max(0, Math.floor((desiredH - rows) / 2));
+        const newPlacement: FiletPlacedGlyph = {
+          instanceId,
+          glyphId: `pattern:${instanceId}`,
+          symbol: (params.title || "Patrón").slice(0, 24),
+          x: startX,
+          y: startY,
+          rotation: 0,
+          flipH: false,
+          flipV: false,
+          scaleX: 1,
+          scaleY: 1,
+          inlineMatrix: safeMatrix,
+        };
+        const nextSnapshot: FiletComposerSnapshot = {
+          canvas: {
+            ...cur.canvas,
+            width: desiredW,
+            height: desiredH,
+          },
+          placements: params.replaceExisting
+            ? [newPlacement]
+            : [...cloneComposerSnapshot(cur).placements, newPlacement],
+          cellOverrides: params.replaceExisting ? {} : { ...cur.cellOverrides },
+        };
+        return pushComposerHistory(prev, nextSnapshot);
+      });
+
+      setSelectedInstanceId(instanceId);
+      setMode("glyph");
+      if (params.replaceExisting) {
+        setPatternTitle(params.title || "Patrón Filet");
+      }
+      setZoomPct(cols > 60 ? 25 : cols > 35 ? 40 : 55);
+      setNotice({
+        type: "success",
+        message: `Patrón "${params.title}" (${cols}×${rows}) colocado como bloque movible en la cuadrícula. Arrástralo con el mouse/dedo o muévelo con ← ↑ ↓ →.`,
+      });
+    },
+    []
+  );
+
+  // Recibir patrón directo enviado desde el Digitalizador Histórico o Biblioteca de Alfabetos como bloque movible
   useEffect(() => {
     if (!incomingPattern || incomingPattern.matrix.length === 0) return;
-    const rows = Math.min(FILET_MAX_PATTERN_DIM, Math.max(FILET_MIN_DIM, incomingPattern.matrix.length));
-    const cols = Math.min(
-      FILET_MAX_PATTERN_DIM,
-      Math.max(FILET_MIN_DIM, incomingPattern.matrix[0]?.length || 1)
-    );
-    const cellOverrides: Record<string, FiletCell> = {};
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (incomingPattern.matrix[r]?.[c] === 1) {
-          cellOverrides[`${r},${c}`] = 1;
-        }
-      }
-    }
-    const nextSnapshot: FiletComposerSnapshot = {
-      canvas: {
-        ...createDefaultCanvasSpec(cols, rows),
-        width: cols,
-        height: rows,
-        borderThickness: 0,
-      },
-      placements: [],
-      cellOverrides,
-    };
-    setHistory((prev) => pushComposerHistory(prev, nextSnapshot));
-    setPatternTitle(incomingPattern.title || "Patrón Digitalizado");
-    setZoomPct(cols > 60 ? 25 : cols > 35 ? 40 : 55);
-    setMode("paint");
-    setNotice({
-      type: "success",
-      message: `Patrón "${incomingPattern.title}" (${cols}×${rows} cuadros = ${cols * rows} casillas) cargado en el Compositor con instrucciones vuelta por vuelta listas.`,
+    insertMovablePatternOnCanvas({
+      title: incomingPattern.title || "Patrón Subido",
+      matrix: incomingPattern.matrix,
+      replaceExisting: false,
     });
     onConsumeIncomingPattern?.();
-  }, [incomingPattern, onConsumeIncomingPattern]);
+  }, [incomingPattern, onConsumeIncomingPattern, insertMovablePatternOnCanvas]);
 
   const commitSnapshot = useCallback((next: FiletComposerSnapshot) => {
     setHistory((prev) => pushComposerHistory(prev, next));
@@ -524,6 +573,82 @@ export function FiletComposerPanel({
     setSelectedInstanceId(null);
   };
 
+  const handleNudgeSelected = (dx: number, dy: number) => {
+    if (!selectedPlacement) return;
+    commitSnapshot({
+      ...cloneComposerSnapshot(snapshot),
+      placements: movePlacedGlyph(
+        snapshot.placements,
+        selectedPlacement.instanceId,
+        selectedPlacement.x + dx * moveStep,
+        selectedPlacement.y + dy * moveStep
+      ),
+    });
+  };
+
+  const handleCenterSelected = () => {
+    if (!selectedPlacement) return;
+    const centeredX = alignPlacedGlyphs(
+      snapshot.placements,
+      glyphById,
+      snapshot.canvas,
+      "center_x",
+      [selectedPlacement.instanceId]
+    );
+    const centeredBoth = alignPlacedGlyphs(
+      centeredX,
+      glyphById,
+      snapshot.canvas,
+      "center_y",
+      [selectedPlacement.instanceId]
+    );
+    commitSnapshot({
+      ...cloneComposerSnapshot(snapshot),
+      placements: centeredBoth,
+    });
+  };
+
+  const handleDuplicateSelectedPlacement = () => {
+    if (!selectedPlacement) return;
+    const copyId = `dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const clone: FiletPlacedGlyph = {
+      ...selectedPlacement,
+      instanceId: copyId,
+      x: Math.min(snapshot.canvas.width - 1, selectedPlacement.x + 2),
+      y: Math.min(snapshot.canvas.height - 1, selectedPlacement.y + 2),
+      ...(selectedPlacement.inlineMatrix
+        ? { inlineMatrix: cloneBinaryMatrix(selectedPlacement.inlineMatrix) }
+        : {}),
+    };
+    commitSnapshot({
+      ...cloneComposerSnapshot(snapshot),
+      placements: [...cloneComposerSnapshot(snapshot).placements, clone],
+    });
+    setSelectedInstanceId(copyId);
+    setMode("glyph");
+  };
+
+  const handleInsertSavedPattern = (replaceExisting: boolean) => {
+    const target =
+      workspace.patterns.find((p) => p.id === insertPatternId) || workspace.patterns[0];
+    if (!target) {
+      setNotice({
+        type: "warning",
+        message: "Aún no hay patrones guardados/subidos. Digitaliza o guarda un patrón primero.",
+      });
+      return;
+    }
+    const ver =
+      target.versions.find((v) => v.version === target.currentVersion) ||
+      target.versions[target.versions.length - 1];
+    if (!ver) return;
+    insertMovablePatternOnCanvas({
+      title: target.title,
+      matrix: ver.matrix,
+      replaceExisting,
+    });
+  };
+
   // Guardar borrador editable
   const handleSaveDraft = () => {
     const nowIso = new Date().toISOString();
@@ -632,11 +757,11 @@ export function FiletComposerPanel({
     [workspace.patterns, selectedPatternId]
   );
 
-  // Coordenadas para pintar el recuadro de cada glifo colocado
+  // Coordenadas para pintar el recuadro de cada glifo o patrón movible colocado
   const placedBoxes = useMemo(() => {
     return snapshot.placements.map((p) => {
       const g = glyphById.get(p.glyphId);
-      const m = g ? resolvePlacedGlyphMatrix(p, g) : [[0 as FiletCell]];
+      const m = p.inlineMatrix || g ? resolvePlacedGlyphMatrix(p, g) : [[0 as FiletCell]];
       return {
         placement: p,
         width: m[0]?.length ?? 1,
@@ -1087,14 +1212,128 @@ export function FiletComposerPanel({
           </div>
         </div>
 
-        {/* Acciones de glifo seleccionado + Alineación / Distribución */}
+        {/* Insertar patrones subidos / guardados como bloques movibles en la cuadrícula */}
+        {workspace.patterns.length > 0 && (
+          <div className="rounded-2xl border-2 border-[#314C3C]/35 bg-[#314C3C]/5 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-black text-[#314C3C]">
+                🧩 Usar patrón subido / guardado en la cuadrícula:
+              </span>
+              <select
+                aria-label="Seleccionar patrón guardado para colocar movible"
+                value={insertPatternId || workspace.patterns[0]?.id || ""}
+                onChange={(e) => setInsertPatternId(e.target.value)}
+                className="rounded-lg border border-[#3A2E2B]/40 bg-[#FFFDF8] px-2 py-1 text-[11px] font-bold text-[#3A2E2B]"
+              >
+                {workspace.patterns.map((p) => {
+                  const v =
+                    p.versions.find((ver) => ver.version === p.currentVersion) ||
+                    p.versions[p.versions.length - 1];
+                  const dims = v ? `${v.matrix[0]?.length ?? 0}×${v.matrix.length}` : "";
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.title} {dims ? `(${dims})` : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="insert-movable-pattern-btn"
+                onClick={() => handleInsertSavedPattern(false)}
+                className="inline-flex items-center gap-1 rounded-xl border-2 border-[#3A2E2B] bg-[#314C3C] px-2.5 py-1 text-[11px] font-black text-[#FFFDF8] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Agregar movible
+              </button>
+              <button
+                type="button"
+                onClick={() => handleInsertSavedPattern(true)}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#3A2E2B]/50 bg-[#FFFDF8] px-2.5 py-1 text-[11px] font-bold text-[#3A2E2B] hover:bg-[#F4EEDC] cursor-pointer"
+              >
+                Cargar solo este (movible)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Acciones de glifo/patrón seleccionado + Cruceta táctil + Alineación / Distribución */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-1">
             <span className="font-black text-[#795548] mr-1">
               {selectedPlacement
-                ? `Glifo "${selectedPlacement.symbol}" (${selectedPlacement.x},${selectedPlacement.y}):`
-                : "Selecciona un glifo:"}
+                ? `Bloque "${selectedPlacement.symbol}" (${selectedPlacement.x},${selectedPlacement.y}):`
+                : "Selecciona un glifo o patrón:"}
             </span>
+            {/* Cruceta de desplazamiento fácil (mouse, táctil y teclado) */}
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[#3A2E2B]/40 bg-[#F4EEDC] px-1 py-0.5">
+              <button
+                type="button"
+                aria-label="Mover a la izquierda"
+                data-testid="nudge-left-btn"
+                disabled={!selectedPlacement}
+                onClick={() => handleNudgeSelected(-1, 0)}
+                className="rounded p-1 text-[#3A2E2B] hover:bg-[#FFFBF2] disabled:opacity-40 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Mover arriba"
+                data-testid="nudge-up-btn"
+                disabled={!selectedPlacement}
+                onClick={() => handleNudgeSelected(0, -1)}
+                className="rounded p-1 text-[#3A2E2B] hover:bg-[#FFFBF2] disabled:opacity-40 cursor-pointer"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Mover abajo"
+                data-testid="nudge-down-btn"
+                disabled={!selectedPlacement}
+                onClick={() => handleNudgeSelected(0, 1)}
+                className="rounded p-1 text-[#3A2E2B] hover:bg-[#FFFBF2] disabled:opacity-40 cursor-pointer"
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Mover a la derecha"
+                data-testid="nudge-right-btn"
+                disabled={!selectedPlacement}
+                onClick={() => handleNudgeSelected(1, 0)}
+                className="rounded p-1 text-[#3A2E2B] hover:bg-[#FFFBF2] disabled:opacity-40 cursor-pointer"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Cambiar paso de movimiento (1 o 5 cuadros)"
+                onClick={() => setMoveStep((s) => (s === 1 ? 5 : 1))}
+                className="ml-0.5 rounded border border-[#3A2E2B]/30 bg-[#FFFDF8] px-1.5 py-0.5 font-mono text-[10px] font-black text-[#314C3C] cursor-pointer"
+              >
+                ±{moveStep}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={!selectedPlacement}
+              onClick={handleCenterSelected}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#3A2E2B]/50 bg-[#FFFBF2] px-2 py-1 font-bold text-[#314C3C] disabled:opacity-40 cursor-pointer"
+            >
+              Centrar
+            </button>
+            <button
+              type="button"
+              disabled={!selectedPlacement}
+              onClick={handleDuplicateSelectedPlacement}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#3A2E2B]/50 bg-[#FFFBF2] px-2 py-1 font-bold text-[#3A2E2B] disabled:opacity-40 cursor-pointer"
+            >
+              <Copy className="h-3 w-3" /> Duplicar
+            </button>
             <button
               type="button"
               disabled={!selectedPlacement}
@@ -1317,7 +1556,7 @@ export function FiletComposerPanel({
                   )}
                 </svg>
 
-                {/* Capa interactiva de selección y arrastre de glifos (ajuste exacto a cuadrícula) */}
+                {/* Capa interactiva de selección y arrastre de glifos y patrones (ajuste exacto a cuadrícula, táctil y mouse) */}
                 {mode === "glyph" &&
                   placedBoxes.map(({ placement, width, height }) => {
                     const isSelected = placement.instanceId === selectedInstanceId;
@@ -1326,9 +1565,10 @@ export function FiletComposerPanel({
                         key={placement.instanceId}
                         role="button"
                         tabIndex={0}
-                        aria-label={`Glifo ${placement.symbol} en columna ${placement.x + 1}, fila ${placement.y + 1}`}
+                        aria-label={`Bloque ${placement.symbol} en columna ${placement.x + 1}, fila ${placement.y + 1}`}
                         onPointerDown={(e) => {
                           e.stopPropagation();
+                          e.currentTarget.setPointerCapture?.(e.pointerId);
                           setSelectedInstanceId(placement.instanceId);
                           setDraggingId(placement.instanceId);
                           dragRef.current = {
@@ -1347,11 +1587,12 @@ export function FiletComposerPanel({
                           top: placement.y * cellPx,
                           width: width * cellPx,
                           height: height * cellPx,
+                          touchAction: "none",
                         }}
-                        className={`absolute border-2 transition-colors ${
+                        className={`absolute border-2 transition-colors touch-none ${
                           isSelected
-                            ? "border-[#314C3C] bg-[#314C3C]/10 z-20"
-                            : "border-transparent hover:border-[#C88973]/80 z-10"
+                            ? "border-[#314C3C] bg-[#314C3C]/12 z-20"
+                            : "border-dashed border-[#C88973]/60 hover:border-[#C88973] z-10"
                         } ${draggingId === placement.instanceId ? "cursor-grabbing" : "cursor-grab"}`}
                       />
                     );

@@ -1,10 +1,9 @@
 "use client";
 
 /**
- * Conector real de Sync Center para DeviceHubModal.
- * Lee el estado efectivo de la cola durable (`DurableSyncQueue` sobre IndexedDB/localStorage)
- * y clasifica honestamente módulos remotos, pendientes de QA y estrictamente locales.
- * Jamás inventa métricas ni muestra verde sin confirmación remota.
+ * Conector real de Sync Center para DeviceHubModal (Release A + 13 dominios de Release B).
+ * Lee el estado efectivo de `DurableSyncQueue` (IndexedDB/localStorage) y reporta estados reales:
+ * Guardado en la nube, Pendiente, Sin conexión, Conflicto, Error y Reintento.
  */
 import React, { useCallback, useEffect, useState } from "react";
 import { SyncCenterPanel } from "@/components/cozy/sync-center-panel";
@@ -13,9 +12,36 @@ import { createBestSyncStore } from "@/lib/sync/core/storage";
 import { createBestLockProvider } from "@/lib/sync/core/locks";
 import { DurableSyncQueue } from "@/lib/sync/core/sync-queue";
 import { GYM_SETS_ADAPTER, createHttpGymTransport } from "@/lib/sync/adapters/gym-pilot";
-import { WORK_PROJECTS_ADAPTER, WORK_TASKS_ADAPTER } from "@/lib/sync/adapters/projects-library-adapters";
-import { buildSyncCenterModuleRows, type SyncCenterModuleRow } from "@/lib/sync/center/real-center-selectors";
-import type { SyncStatusSummary } from "@/lib/sync/core/types";
+import { createBrowserDomainTransport } from "@/lib/sync/adapters/universal-domain-controller";
+import type { ReleaseBDomain } from "@/lib/sync/server/universal-sync-server";
+import type { EntityAdapter, SyncStatusSummary, SyncTransport } from "@/lib/sync/core/types";
+
+const RELEASE_B_DOMAINS: Array<{ domain: ReleaseBDomain; label: string }> = [
+  { domain: "work_projects", label: "Proyectos" },
+  { domain: "work_tasks", label: "Tareas" },
+  { domain: "reading_books", label: "Biblioteca" },
+  { domain: "journal_notes", label: "Diario y Notas" },
+  { domain: "calendar_events", label: "Calendario" },
+  { domain: "habit_definitions", label: "Hábitos" },
+  { domain: "habit_completions", label: "Registros de Hábitos" },
+  { domain: "cinema_entries", label: "Cine y Series" },
+  { domain: "wishlist_items", label: "Wishlist" },
+  { domain: "ink_notebooks", label: "Cuadernos Ink" },
+  { domain: "ink_pages", label: "Páginas Ink" },
+  { domain: "rubik_solves", label: "Rubik (Solves)" },
+  { domain: "learning_resources", label: "Recursos de Estudio" },
+  { domain: "knitting_projects", label: "Proyectos Filet / Tejido" },
+];
+
+const ALL_ADAPTERS: EntityAdapter[] = [
+  GYM_SETS_ADAPTER,
+  ...RELEASE_B_DOMAINS.map(({ domain }) => ({
+    domain,
+    maxBatch: 50,
+    serverConfirmsReplays: true,
+    validate: (record: { clientId?: string }) => (!record.clientId ? "clientId requerido" : null),
+  })),
+];
 
 const EMPTY_SUMMARY: SyncStatusSummary = {
   label: "PENDIENTE_DE_SINCRONIZAR",
@@ -25,13 +51,6 @@ const EMPTY_SUMMARY: SyncStatusSummary = {
   conflicts: 0,
   failed: 0,
   byDomain: {},
-};
-
-const STAGE_STYLE: Record<SyncCenterModuleRow["stage"], { label: string; cls: string }> = {
-  REMOTE_CONFIRMED: { label: "Nube confirmada", cls: "bg-emerald-100 text-emerald-900 border-emerald-400" },
-  PILOT_PENDING_QA: { label: "Piloto (pend. QA)", cls: "bg-amber-100 text-amber-900 border-amber-400" },
-  LOCAL_ONLY: { label: "Solo local", cls: "bg-stone-200 text-stone-800 border-stone-400" },
-  PENDING_INTEGRATION: { label: "Pend. integración", cls: "bg-sky-100 text-sky-900 border-sky-400" },
 };
 
 export interface DeviceHubSyncPanelProps {
@@ -71,12 +90,7 @@ export function DeviceHubSyncPanel({
         const idb = typeof indexedDB !== "undefined" ? indexedDB : undefined;
         const store = await createBestSyncStore({ indexedDB: idb, kv: safeLocalStorage, locks });
         if (cancelled) return;
-        const q = new DurableSyncQueue({
-          store,
-          ownerId,
-          adapters: [GYM_SETS_ADAPTER, WORK_PROJECTS_ADAPTER, WORK_TASKS_ADAPTER],
-          locks,
-        });
+        const q = new DurableSyncQueue({ store, ownerId, adapters: ALL_ADAPTERS, locks });
         setQueueRef(q);
         await refresh(q, typeof navigator === "undefined" ? true : navigator.onLine);
       } catch (e) {
@@ -99,8 +113,17 @@ export function DeviceHubSyncPanel({
     if (!queueRef || !ownerId) return;
     setLastError(null);
     try {
-      const transport = createHttpGymTransport(ownerId, (u, i) => fetch(u, i));
-      const rep = await queueRef.flush(transport, { isOnline });
+      const gymTransport = createHttpGymTransport(ownerId, (u, i) => fetch(u, i));
+      const domainTransport = createBrowserDomainTransport();
+      const combinedTransport: SyncTransport = async (domain, ops) => {
+        if (domain === "gym_sets") return gymTransport(domain, ops);
+        const res = await domainTransport.push(
+          domain as ReleaseBDomain,
+          ops.map((op) => ({ ...op.record, expectedVersion: op.expectedVersion }))
+        );
+        return { applied: res.appliedClientIds, conflicts: res.conflicts };
+      };
+      const rep = await queueRef.flush(combinedTransport, { isOnline });
       if (rep.applied > 0) setLastConfirmedSyncAt(new Date().toISOString());
       await refresh(queueRef, isOnline);
     } catch (e) {
@@ -114,46 +137,51 @@ export function DeviceHubSyncPanel({
     await handleSyncNow();
   };
 
-  const moduleRows = buildSyncCenterModuleRows({
-    summary,
-    remoteConfirmedDomains: new Set(),
-    pilotQaCertified: false,
-  });
-
   if (!ownerId) {
     return (
       <div className="rounded-2xl border-2 border-[#3A2E2B]/30 bg-[#FAF6EE] p-4 text-xs font-bold text-[#5C4B3B]">
-        Inicia sesión con tu cuenta propietaria para inspeccionar la cola real de sincronización.
+        Inicia sesión con tu cuenta propietaria para ver el estado real de sincronización.
       </div>
     );
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4" data-testid="device-hub-sync-panel">
       <SyncCenterPanel
         isOnline={isOnline}
-        lastConfirmedSyncAt={lastConfirmedSyncAt}
         summary={summary}
+        lastConfirmedSyncAt={lastConfirmedSyncAt}
         lastError={lastError}
-        onSyncNow={() => { void handleSyncNow(); }}
-        onRetryFailed={() => { void handleRetryFailed(); }}
+        onSyncNow={handleSyncNow}
+        onRetryFailed={handleRetryFailed}
         onOpenRecoveryCenter={onOpenRecoveryCenter}
         onOpenTrashCenter={onOpenTrashCenter}
       />
-
-      <div className="rounded-2xl border-2 border-[#3A2E2B] bg-[#FFFDF8] p-4 space-y-2">
-        <h4 className="text-xs font-black text-[#3A2E2B]">Cobertura real por módulo (sin indicadores falsos)</h4>
-        <div className="space-y-1.5">
-          {moduleRows.map((m) => {
-            const st = STAGE_STYLE[m.stage];
+      <div className="rounded-2xl border-2 border-[#3A2E2B]/30 bg-[#FAF6EE] p-3 space-y-2">
+        <div className="text-[11px] font-black text-[#3A2E2B] uppercase tracking-wide">
+          Estado real por dominio (Release A + 13 dominios Release B)
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          {[{ domain: "gym_sets", label: "Gimnasio (Release A)" }, ...RELEASE_B_DOMAINS].map(({ domain, label }) => {
+            const stats = summary.byDomain[domain] ?? { pending: 0, conflicts: 0, failed: 0 };
+            const stateBadge = !isOnline
+              ? { text: "Sin conexión", cls: "bg-stone-200 text-stone-800 border-stone-400" }
+              : stats.conflicts > 0
+              ? { text: `Conflicto (${stats.conflicts})`, cls: "bg-amber-100 text-amber-900 border-amber-500" }
+              : stats.failed > 0
+              ? { text: `Error (${stats.failed})`, cls: "bg-rose-100 text-rose-900 border-rose-500" }
+              : stats.pending > 0
+              ? { text: `Pendiente (${stats.pending})`, cls: "bg-sky-100 text-sky-900 border-sky-400" }
+              : { text: "Guardado en la nube", cls: "bg-emerald-100 text-emerald-900 border-emerald-500" };
             return (
-              <div key={m.kind} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#3A2E2B]/20 bg-[#FAF6EE] px-3 py-2 text-xs">
-                <div>
-                  <div className="font-black text-[#3A2E2B]">{m.label}</div>
-                  <div className="text-[11px] text-[#6B5A4E]">{m.note}</div>
-                </div>
-                <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-black ${st.cls}`}>
-                  {st.label}
+              <div
+                key={domain}
+                data-sync-domain-row={domain}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#3A2E2B]/20 bg-white px-2.5 py-1.5 text-[11px]"
+              >
+                <span className="font-bold text-[#3A2E2B]">{label}</span>
+                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-black ${stateBadge.cls}`}>
+                  {stateBadge.text}
                 </span>
               </div>
             );

@@ -1,4 +1,8 @@
 import type { OnboardingPayload, SkillDomain } from "@/types/rpg";
+import {
+  applyUniversalSyncRecords,
+  createSupabaseUniversalStore,
+} from "../sync/server/universal-sync-server.ts";
 
 export interface OnboardingSectionOutcome {
   ok: boolean;
@@ -563,13 +567,27 @@ export async function persistOnboardingSafely(params: {
       });
 
       if (diff.toInsert.length > 0) {
-        await db.from("wishlist_items").insert(
+        const now = new Date().toISOString();
+        const store = createSupabaseUniversalStore(db);
+        await applyUniversalSyncRecords(
+          store,
+          userId,
+          "wishlist_items",
           diff.toInsert.map((w, idx) => ({
-            user_id: userId,
-            name: w.name.trim(),
-            cost_gp: Math.max(1, Math.round(Number(w.cost_gp))),
-            priority: Math.min(5, Math.max(1, Math.round(Number(w.priority) || idx + 1))),
-            is_redeemed: false,
+            clientId: `onb-wish-${idx}-${w.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48)}`,
+            ownerId: userId,
+            domain: "wishlist_items" as const,
+            version: 1,
+            updatedAt: now,
+            payload: {
+              name: w.name.trim(),
+              costGp: Math.max(1, Math.round(Number(w.cost_gp))),
+              priority: Math.min(5, Math.max(1, Math.round(Number(w.priority) || idx + 1))),
+              category: "onboarding",
+              notes: "",
+              isRedeemed: false,
+              redeemedAt: null,
+            },
           }))
         );
       }

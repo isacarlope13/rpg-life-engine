@@ -14,6 +14,10 @@ import {
   supabaseAnon,
 } from "./supabase.ts";
 import { isAuthorizedSupabaseUserId } from "./single-user-guard.ts";
+import {
+  applyUniversalSyncRecords,
+  createSupabaseUniversalStore,
+} from "./sync/server/universal-sync-server.ts";
 import type { PersonalApiTokenInfo, UserProfile } from "../types/rpg.ts";
 
 export const RPG_ACCESS_TOKEN_COOKIE = "rpg_access_token";
@@ -1189,18 +1193,28 @@ export async function ensureSupabaseUserProvisioned(params: {
       .limit(1);
 
     if (!existingBooks || existingBooks.length === 0) {
-      await db.from("reading_books").insert({
-        user_id: userId,
-        title: "Hábitos Atómicos",
-        author: "James Clear",
-        total_pages: 320,
-        pages_read: 0,
-        category: "Productividad & Hábitos",
-        status: "reading",
-      });
+      const syncStore = createSupabaseUniversalStore(db);
+      await applyUniversalSyncRecords(syncStore, userId, "reading_books", [
+        {
+          clientId: `seed-book-atomic-habits-${userId}`,
+          ownerId: userId,
+          domain: "reading_books",
+          version: 1,
+          updatedAt: new Date().toISOString(),
+          payload: {
+            title: "Hábitos Atómicos",
+            author: "James Clear",
+            totalPages: 320,
+            pagesRead: 0,
+            category: "Productividad & Hábitos",
+            status: "reading",
+            readingNotes: [],
+          },
+        },
+      ]);
     }
   } catch {
-    // Ignorar si la tabla aún no existe
+    // Ignorar si la RPC aún no existe
   }
 
   try {
@@ -1263,20 +1277,40 @@ export async function ensureSupabaseUserProvisioned(params: {
       .limit(1);
 
     if (!existingWish || existingWish.length === 0) {
-      await db.from("wishlist_items").insert([
+      const nowIso = new Date().toISOString();
+      const syncStore = createSupabaseUniversalStore(db);
+      await applyUniversalSyncRecords(syncStore, userId, "wishlist_items", [
         {
-          user_id: userId,
-          name: "Recompensa Personal Nivel 1",
-          cost_gp: 50000,
-          priority: 1,
-          is_redeemed: false,
+          clientId: `seed-wish-1-${userId}`,
+          ownerId: userId,
+          domain: "wishlist_items",
+          version: 1,
+          updatedAt: nowIso,
+          payload: {
+            name: "Recompensa Personal Nivel 1",
+            costGp: 50000,
+            priority: 1,
+            category: "seed",
+            notes: "",
+            isRedeemed: false,
+            redeemedAt: null,
+          },
         },
         {
-          user_id: userId,
-          name: "Meta de Ahorro / Loot Épico",
-          cost_gp: 100000,
-          priority: 2,
-          is_redeemed: false,
+          clientId: `seed-wish-2-${userId}`,
+          ownerId: userId,
+          domain: "wishlist_items",
+          version: 1,
+          updatedAt: nowIso,
+          payload: {
+            name: "Meta de Ahorro / Loot Épico",
+            costGp: 100000,
+            priority: 2,
+            category: "seed",
+            notes: "",
+            isRedeemed: false,
+            redeemedAt: null,
+          },
         },
       ]);
     }

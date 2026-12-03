@@ -507,8 +507,11 @@ export async function buildSupabaseEngineState(params: {
       engineMirror.rubikCubes = userStore.rubikCubes;
     }
 
-    if (knittingRes.data && knittingRes.data.length > 0) {
-      engineMirror.knittingProjects = knittingRes.data.map(
+    if (Array.isArray(knittingRes.data)) {
+      const activeKnittingRows = knittingRes.data.filter(
+        (k) => !k.deleted_at && !k.purged_at
+      );
+      engineMirror.knittingProjects = activeKnittingRows.map(
         (k): KnittingProject => {
           const localKnit = userStore.knittingProjects.find(
             (lk) =>

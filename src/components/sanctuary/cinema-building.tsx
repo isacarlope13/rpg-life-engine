@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Film,
   Tv,
@@ -14,6 +14,11 @@ import {
   Heart,
 } from "lucide-react";
 import { useSessionIdentity } from "@/lib/sanctuary/session-identity";
+import { safeLocalStorage } from "@/lib/storage-safe";
+import {
+  createBrowserDomainController,
+  type UniversalDomainSyncController,
+} from "@/lib/sync/adapters/universal-domain-controller";
 import {
   readCinemaEntriesSafe,
   saveCinemaEntriesSafe,
@@ -84,28 +89,54 @@ export function CinemaBuilding({ onClose }: CinemaBuildingProps) {
   const [favoriteSongOrScene, setFavoriteSongOrScene] = useState("");
   const [notes, setNotes] = useState("");
 
+  const cinemaCtrlRef = useRef<UniversalDomainSyncController | null>(null);
+  const [syncState, setSyncState] = useState<string>("IDLE");
+
   useEffect(() => {
     const local = readCinemaEntriesSafe(sessionOwner);
     setEntries(local);
+    if (!sessionOwner) return;
     let cancelled = false;
-    fetch("/api/cinema")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data?.synced || !Array.isArray(data.entries)) return;
-        // Regla segura: nunca sobrescribir registros locales con una respuesta vacía del servidor
-        if (data.entries.length > 0) {
-          const remoteIds = new Set((data.entries as CinemaEntry[]).map((e) => e.id));
+    (async () => {
+      try {
+        const ctrl = await createBrowserDomainController(sessionOwner, "cinema_entries", safeLocalStorage);
+        if (cancelled) return;
+        cinemaCtrlRef.current = ctrl;
+        const { active } = await ctrl.pullFromCloud();
+        if (cancelled) return;
+        const remoteEntries: CinemaEntry[] = active.map((rec) => ({
+          id: rec.clientId,
+          title: String(rec.payload.title ?? "Título"),
+          kind: (["movie", "series", "musical"].includes(String(rec.payload.kind)) ? rec.payload.kind : "movie") as CinemaMediaKind,
+          status: (["watching", "watchlist", "watched", "favorite"].includes(String(rec.payload.status)) ? rec.payload.status : "watchlist") as CinemaEntryStatus,
+          rating: typeof rec.payload.rating === "number" ? rec.payload.rating : undefined,
+          season: typeof rec.payload.season === "number" ? rec.payload.season : undefined,
+          episode: typeof rec.payload.episode === "number" ? rec.payload.episode : undefined,
+          favoriteSongOrScene: typeof rec.payload.favoriteSongOrScene === "string" ? rec.payload.favoriteSongOrScene : undefined,
+          notes: String(rec.payload.notes ?? ""),
+          createdAt: rec.updatedAt,
+          updatedAt: rec.updatedAt,
+          watchedAt: typeof rec.payload.watchedAt === "string" ? rec.payload.watchedAt : undefined,
+        }));
+        if (remoteEntries.length > 0) {
+          const remoteIds = new Set(remoteEntries.map((e) => e.id));
           const localOnly = local.filter((l) => !remoteIds.has(l.id));
-          const merged = [...(data.entries as CinemaEntry[]), ...localOnly];
+          const merged = [...remoteEntries, ...localOnly];
           setEntries(merged);
           saveCinemaEntriesSafe(sessionOwner, merged);
         }
-      })
-      .catch(() => {
-        // Silencioso: conserva datos locales sin errores
-      });
+        setSyncState("SAVED_CLOUD");
+      } catch {
+        setSyncState("OFFLINE");
+      }
+    })();
+    const onOnline = () => {
+      void cinemaCtrlRef.current?.flush().then(() => setSyncState("SAVED_CLOUD"));
+    };
+    window.addEventListener("online", onOnline);
     return () => {
       cancelled = true;
+      window.removeEventListener("online", onOnline);
     };
   }, [sessionOwner]);
 
@@ -154,23 +185,24 @@ export function CinemaBuilding({ onClose }: CinemaBuildingProps) {
       [created, ...entries],
       `${KIND_META[kind].icon} "${created.title}" agregada a tu Cine Boutique.`
     );
-    // Sincronización en segundo plano con Supabase (si la migración ya está aplicada)
-    fetch("/api/cinema", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(created),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.synced && data.entry?.id) {
-          setEntries((prev) => {
-            const replaced = prev.map((item) => (item.id === created.id ? data.entry : item));
-            saveCinemaEntriesSafe(sessionOwner, replaced);
-            return replaced;
-          });
-        }
-      })
-      .catch(() => {});
+    // Sincronización durable vía UniversalDomainSyncController (Sync Core)
+    if (cinemaCtrlRef.current) {
+      void cinemaCtrlRef.current
+        .create(created.id, {
+          title: created.title,
+          kind: created.kind,
+          status: created.status,
+          rating: created.rating ?? null,
+          season: created.season ?? null,
+          episode: created.episode ?? null,
+          favoriteSongOrScene: created.favoriteSongOrScene ?? null,
+          notes: created.notes ?? "",
+          watchedAt: created.watchedAt ?? null,
+          isFavorite: created.status === "favorite",
+        })
+        .then((res) => setSyncState(res.syncState))
+        .catch(() => setSyncState("OFFLINE"));
+    }
     setTitle("");
     setFavoriteSongOrScene("");
     setNotes("");
@@ -186,17 +218,11 @@ export function CinemaBuilding({ onClose }: CinemaBuildingProps) {
       next,
       updated ? `📺 "${updated.title}" → T${updated.season} E${updated.episode}` : undefined
     );
-    if (updated) {
-      fetch("/api/cinema", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: updated.id,
-          status: updated.status,
-          season: updated.season,
-          episode: updated.episode,
-        }),
-      }).catch(() => {});
+    if (updated && cinemaCtrlRef.current) {
+      void cinemaCtrlRef.current
+        .edit(updated.id, { status: updated.status, season: updated.season ?? null, episode: updated.episode ?? null })
+        .then((res) => setSyncState(res.syncState))
+        .catch(() => setSyncState("OFFLINE"));
     }
   };
 
@@ -204,20 +230,26 @@ export function CinemaBuilding({ onClose }: CinemaBuildingProps) {
     triggerHaptic("light");
     const next = updateCinemaEntryStatus(entries, entryId, nextStatus);
     persistEntries(next, `🎟️ Estado actualizado a ${STATUS_LABELS[nextStatus]}.`);
-    fetch("/api/cinema", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: entryId, status: nextStatus }),
-    }).catch(() => {});
+    if (cinemaCtrlRef.current) {
+      void cinemaCtrlRef.current
+        .edit(entryId, { status: nextStatus, isFavorite: nextStatus === "favorite" })
+        .then((res) => setSyncState(res.syncState))
+        .catch(() => setSyncState("OFFLINE"));
+    }
   };
 
   const handleRemoveEntry = (entryId: string) => {
     triggerHaptic("warning");
     persistEntries(
       entries.filter((e) => e.id !== entryId),
-      "Obra retirada de tu cartelera."
+      "Obra enviada a la Papelera Global."
     );
-    fetch(`/api/cinema?id=${encodeURIComponent(entryId)}`, { method: "DELETE" }).catch(() => {});
+    if (cinemaCtrlRef.current) {
+      void cinemaCtrlRef.current
+        .softDelete(entryId)
+        .then((res) => setSyncState(res.syncState))
+        .catch(() => setSyncState("OFFLINE"));
+    }
   };
 
   const handlePickRandomWatchlist = () => {

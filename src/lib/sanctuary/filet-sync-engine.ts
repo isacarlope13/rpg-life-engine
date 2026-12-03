@@ -95,6 +95,21 @@ export function computeDeterministicWorkspaceHash(workspace: FiletStudioWorkspac
       })),
     })),
     draftsCount: workspace.drafts?.length || 0,
+    alphabetLibraries: (workspace.alphabetLibraries || []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      version: a.version,
+      archivedAt: a.archivedAt,
+      deletedAt: a.deletedAt,
+      glyphs: a.glyphs.map((g) => ({
+        id: g.id,
+        character: g.character,
+        version: g.version,
+        baselineRow: g.baselineRow,
+        validationStatus: g.validationStatus,
+        matrix: g.matrix,
+      })),
+    })),
   });
 
   let hash = 0x811c9dc5;
@@ -296,10 +311,64 @@ export function resolveWorkspaceConflictManually(params: {
     }
   }
 
+  // Fusión conservadora de alphabetLibraries: une alfabetos y glifos por carácter Unicode exacto (A ≠ a)
+  // sin perder letras creadas simultáneamente en distintos dispositivos ni ediciones concurrentes.
+  const mergedAlphabetLibraries = [...(localWs.alphabetLibraries || [])];
+  for (const ra of remoteWs.alphabetLibraries || []) {
+    const existingAlpha = mergedAlphabetLibraries.find((la) => la.id === ra.id);
+    if (!existingAlpha) {
+      mergedAlphabetLibraries.push(ra);
+    } else {
+      for (const rg of ra.glyphs) {
+        const localIdx = existingAlpha.glyphs.findIndex((lg) => lg.character === rg.character);
+        if (localIdx === -1) {
+          existingAlpha.glyphs.push(rg);
+        } else {
+          const lg = existingAlpha.glyphs[localIdx];
+          const sameMatrix = JSON.stringify(lg.matrix) === JSON.stringify(rg.matrix);
+          if (!sameMatrix) {
+            const winner = rg.version > lg.version ? rg : lg;
+            const loser = rg.version > lg.version ? lg : rg;
+            const preservedVersion = {
+              version: loser.version,
+              matrix: loser.matrix,
+              width: loser.width,
+              height: loser.height,
+              baselineRow: loser.baselineRow,
+              marginLeft: loser.marginLeft,
+              marginRight: loser.marginRight,
+              filledCount: loser.filledCount,
+              emptyCount: loser.emptyCount,
+              validationStatus: loser.validationStatus,
+              savedAt: loser.updatedAt,
+              note: "Fusión multidispositivo (preservado sin pérdida)",
+            };
+            const mergedHistory = [...winner.previousVersions, ...loser.previousVersions, preservedVersion];
+            const dedupHistory = mergedHistory.filter(
+              (v, idx, arr) =>
+                arr.findIndex(
+                  (o) => o.version === v.version && JSON.stringify(o.matrix) === JSON.stringify(v.matrix)
+                ) === idx
+            );
+            existingAlpha.glyphs[localIdx] = {
+              ...winner,
+              version: Math.max(lg.version, rg.version) + 1,
+              previousVersions: dedupHistory,
+              updatedAt: now,
+            };
+          }
+        }
+      }
+      existingAlpha.version = Math.max(existingAlpha.version, ra.version) + 1;
+      existingAlpha.updatedAt = now;
+    }
+  }
+
   const mergedWs: FiletStudioWorkspace = {
     ...localWs,
     collections: mergedCollections,
     patterns: mergedPatterns,
+    ...(mergedAlphabetLibraries.length > 0 ? { alphabetLibraries: mergedAlphabetLibraries } : {}),
     updatedAt: now,
   };
 
