@@ -18,10 +18,9 @@ $report = [ordered]@{ project = $project; startedAt = [DateTime]::UtcNow.ToStrin
 $server = $null
 try {
     if (!(Test-Path -LiteralPath '.env.qa')) { throw 'Falta .env.qa con las claves del proyecto QA.' }
-    if (Get-NetTCPConnection -LocalPort 3100 -State Listen -ErrorAction SilentlyContinue) {
-        throw 'El puerto 3100 ya esta ocupado. Deten esa instancia antes de certificar.'
-    }
     $node = (Get-Command node -ErrorAction Stop).Source
+    & $node scripts/qa/start-local.cjs --certify-preflight
+    if ($LASTEXITCODE -ne 0) { throw 'Completa las claves QA y comprueba que el puerto 3100 este libre.' }
     $server = Start-Process -FilePath $node -ArgumentList 'scripts/qa/start-local.cjs' -WindowStyle Hidden -PassThru -RedirectStandardOutput $serverLog -RedirectStandardError $serverErrors
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
