@@ -10,3 +10,5 @@
 Cuota oficial disponible antes del cierre, hora de Bogotá. 29 % de la ventana de cinco horas con restablecimiento el 29 de noviembre a las 5:11 a. m.; 89 % de la semanal con restablecimiento el 3 de diciembre a las 7:32 p. m.
 
 El primer Quality CI detecto que una prueba exigia el archivo local ignorado .env.local. La prueba ahora verifica la plantilla versionada .env.example y paso 20/20 en su archivo de suite. Consultar el PR para el estado del CI del commit publicado.
+
+Cierre en 835196c: el propietario informó que aplicó el delta QA. Se preparó .env.qa ignorado, aún sin claves, y se corrigió el preflight CIM de qa:certify en scripts/qa/start-local.cjs y scripts/qa/certify.ps1. El reintento emitió un informe bloqueado por clave pública ausente. La revisión automática rechazó commit y push con 10 % restante de la ventana de cinco horas. El parche y la documentación quedan locales. Al restablecerse la cuota el 29 de noviembre a las 5:11 a. m. de Bogotá, completar las claves en .env.qa, verificar el inventario SQL y ejecutar npm.cmd run qa:certify en terminal interactiva con las cuentas existentes. Faltan las pruebas remotas y publicar el cambio al PR #16.
